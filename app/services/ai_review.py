@@ -30,15 +30,22 @@ MAX_PIXELS = 2600  # longest side of a rendered page
 
 
 class AIError(Exception):
-    def __init__(self, message: str, *, failures: list[dict] | None = None):
+    def __init__(self, message: str, *, failures: list[dict] | None = None,
+                 raw_response: str | None = None, request_metadata: dict | None = None):
         super().__init__(message)
         self.failures = failures or []
+        self.raw_response = raw_response
+        self.request_metadata = request_metadata or {}
 
 
 # ---------------------------------------------------------------- settings
 
+from app.services.ollama_config import DEFAULT_OLLAMA_MODEL, normalize_ollama_model
+
 DEFAULTS = {"enabled": True, "provider": "gemini", "api_key": "", "api_keys": {},
-            "models": {}, "base_urls": {}, "welcome_shown": False,}
+            "models": {}, "base_urls": {}, "ollama_model": DEFAULT_OLLAMA_MODEL,
+            "ollama_fallback_enabled": True, "ai_review_verification_enabled": False,
+            "welcome_shown": False}
 
 
 def settings_path() -> Path:
@@ -56,6 +63,7 @@ def load_settings() -> dict:
     except (OSError, ValueError):
         pass
     provider = data.get("provider")
+    data["ollama_model"] = normalize_ollama_model(data.get("ollama_model"))
     keys = dict(data.get("api_keys") or {})
     if data.get("api_key") and provider not in keys:
         keys[provider] = data["api_key"]
@@ -96,10 +104,11 @@ class Provider:
 class OllamaProvider(Provider):
     name = "ollama"
     label = "Ollama local fallback"
-    default_model = "qwen3-vl:4b"
+    default_model = DEFAULT_OLLAMA_MODEL
 
-    def __init__(self):
-        super().__init__("")
+    def __init__(self, model: str | None = None):
+        chosen = model or load_settings().get("ollama_model", self.default_model)
+        super().__init__("", normalize_ollama_model(chosen))
 
     def generate(self, prompt: str, images: list[bytes]) -> str:
         from app.services import ollama_runtime
@@ -107,7 +116,13 @@ class OllamaProvider(Provider):
         try:
             return ollama_runtime.chat(self.model, prompt, images)
         except RuntimeError as exc:
-            raise AIError(f"Local Ollama fallback failed: {exc}") from exc
+            metadata = ollama_runtime.last_response_metadata()
+            metadata["model"] = getattr(exc, "model", self.model)
+            metadata["endpoint"] = getattr(exc, "path", metadata.get("endpoint", "/api/chat"))
+            if hasattr(exc, "status"):
+                metadata.update(tokens_used=0, response_length=0)
+            raise AIError(f"Local Ollama fallback failed: {exc}",
+                          raw_response="", request_metadata=metadata) from exc
 
 
 class GeminiProvider(Provider):
@@ -301,6 +316,19 @@ def get_provider(settings: dict | None = None) -> Provider:
     return cls(key, (s.get("models") or {}).get(cls.name), base_url)
 
 
+def _parse_provider_reply(text: str, provider: Provider) -> dict:
+    try:
+        return parse_reply(text)
+    except AIError as exc:
+        if provider.name == "ollama":
+            from app.services import ollama_runtime
+            exc.raw_response = text
+            exc.request_metadata = ollama_runtime.last_response_metadata()
+            exc.request_metadata.setdefault("model", provider.model)
+            exc.request_metadata["response_length"] = len(text)
+        raise
+
+
 def require_provider() -> Provider:
     """Return a configured primary provider or the local Ollama fallback."""
     try:
@@ -327,7 +355,7 @@ def _generate_reply(prompt: str, images: list[bytes],
                     provider: Provider | None = None,
                     fallback_review: Callable[[Provider], dict] | None = None) -> tuple[dict, Provider]:
     if provider is not None:
-        return parse_reply(provider.generate(prompt, images)), provider
+        return _parse_provider_reply(provider.generate(prompt, images), provider), provider
 
     primary = None
     primary_error = None
@@ -337,13 +365,14 @@ def _generate_reply(prompt: str, images: list[bytes],
         primary_error = exc
     if primary is not None:
         try:
-            return parse_reply(primary.generate(prompt, images)), primary
+            return _parse_provider_reply(primary.generate(prompt, images), primary), primary
         except AIError as exc:
             primary_error = exc
 
     fallback = OllamaProvider()
     try:
-        reply = fallback_review(fallback) if fallback_review else parse_reply(fallback.generate(prompt, images))
+        reply = (fallback_review(fallback) if fallback_review else
+                 _parse_provider_reply(fallback.generate(prompt, images), fallback))
         return reply, fallback
     except AIError as exc:
         failures = [{"provider": "ollama", "image_count": len(images),
@@ -366,6 +395,9 @@ def render_pages(pdf_path: str, limit: int = MAX_PAGES, max_pixels: int = MAX_PI
     pdf = pdfium.PdfDocument(pdf_path)
     out = []
     try:
+        if len(pdf) > limit:
+            raise AIError(f"The drawing has {len(pdf)} pages; this review supports up to {limit} pages. "
+                          "Split the drawing so no pages are omitted.")
         for i in range(min(len(pdf), limit)):
             page = pdf[i]
             w, h = page.get_size()
@@ -493,14 +525,89 @@ EXTRACTIVE REVIEW INDEX (heuristic, possibly incomplete or wrong; locator only):
 
 def draft_scope_with_ai(drawing_evidence: str, bom_rows: str, review_index: str = "",
                         provider: Provider | None = None) -> dict:
-    """Create a source-cited scope draft; the caller must keep it in human review."""
-    prompt = SCOPE_DRAFT_PROMPT.format(drawing=drawing_evidence[:40000], bom=bom_rows[:20000],
-                                       review_index=review_index[:12000])
-    reply, provider = _generate_reply(prompt, [], provider)
+    """Create a chunked, source-cited draft; the caller must keep it in human review."""
+    drawing_chunks = _split_text_sections(drawing_evidence, 12000)
+    bom_chunks = _split_text_sections(bom_rows, 8000)
+    index_chunks = _split_text_sections(review_index, 8000)
+    chunk_count = max(len(drawing_chunks), len(bom_chunks), len(index_chunks), 1)
+    if chunk_count > 24:
+        raise AIError("Scope evidence exceeds the supported review workload; divide the source documents.")
+    sections = []
+    providers = []
+    for index in range(chunk_count):
+        drawing = drawing_chunks[index] if index < len(drawing_chunks) else "(No additional drawing text.)"
+        bom = bom_chunks[index] if index < len(bom_chunks) else "(No additional material rows.)"
+        review = index_chunks[index] if index < len(index_chunks) else "(No additional review-index entries.)"
+        prompt = SCOPE_DRAFT_PROMPT.format(drawing=drawing, bom=bom, review_index=review)
+        if chunk_count > 1:
+            prompt += (f"\n\nEvidence chunk {index + 1} of {chunk_count}. "
+                       "Review this chunk without assuming omitted chunks contain no related evidence.")
+        reply, used_provider = _generate_reply(prompt, [], provider)
+        providers.append(used_provider)
+        if not isinstance(reply.get("sections"), list):
+            raise AIError(f"AI returned no scope sections for evidence chunk {index + 1}.")
+        sections.extend(reply["sections"])
+    if chunk_count > 1:
+        reconciliation = (
+            "Reconcile the following independently generated draft sections. Merge duplicate work, "
+            "preserve distinctions and uncertainty, and retain every valid evidence ID. Do not invent "
+            "tasks or citations. Return JSON only in the same sections/tasks schema.\n"
+            + json.dumps({"sections": sections}, ensure_ascii=False)
+        )
+        if len(reconciliation) > 24000:
+            raise AIError("Chunked scope draft is too large to reconcile safely.")
+        reply, used_provider = _generate_reply(reconciliation, [], providers[-1])
+        sections = reply.get("sections")
+        providers.append(used_provider)
+    provider = providers[-1]
+    reply = {"sections": sections}
     sections = reply.get("sections")
     if not isinstance(sections, list) or not sections:
         raise AIError("AI returned no scope sections.")
-    return {"sections": sections, "provider": provider.name, "model": provider.model}
+    covered_sources = sorted(set(re.findall(
+        r"\b(?:AI-BOM-[A-Za-z0-9._-]+|BOM-[A-Za-z0-9._-]+|P\d+)\b",
+        "\n".join((drawing_evidence, bom_rows, review_index)))))
+    return {"sections": sections, "provider": provider.name, "model": provider.model,
+            "coverage": {"chunks_reviewed": chunk_count, "source_ids": covered_sources}}
+
+
+def _split_text_sections(text: str, max_chars: int) -> list[str]:
+    """Split at line boundaries without dropping text or cutting a source record."""
+    text = text or ""
+    if not text:
+        return [""]
+    chunks = []
+    current: list[str] = []
+    size = 0
+    for line in text.splitlines():
+        pieces = [line]
+        if len(line) > max_chars:
+            words = re.findall(r"\S+\s*|\s+", line)
+            pieces = []
+            piece = ""
+            for word in words:
+                if len(word) > max_chars:
+                    if piece:
+                        pieces.append(piece)
+                        piece = ""
+                    pieces.extend(word[start:start + max_chars]
+                                  for start in range(0, len(word), max_chars))
+                    continue
+                if piece and len(piece) + len(word) > max_chars:
+                    pieces.append(piece)
+                    piece = ""
+                piece += word
+            if piece:
+                pieces.append(piece)
+        for piece in pieces:
+            if current and size + len(piece) + 1 > max_chars:
+                chunks.append("\n".join(current))
+                current, size = [], 0
+            current.append(piece)
+            size += len(piece) + 1
+    if current:
+        chunks.append("\n".join(current))
+    return chunks
 
 
 PROMPT = """You are a piping/instrumentation estimator checking a bill of materials (BOM).
@@ -521,12 +628,15 @@ Tasks:
 3. List items the scope requires that are missing from the BOM (including quantity differences).
 4. List BOM items the scope does not require.
 Only report what you can see on the drawing or read in the scope. Do not invent tags.
+Use page evidence IDs P1 through P{page_count}, and BOM candidate IDs M1 through M{material_count}.
+Return a `sources` array of IDs for every finding. Citations are locators, not proof that a source
+supports a claim; all findings remain unverified and require human review.
 
 Reply with JSON only:
 {{"key_page": <page number or null>,
  "summary": "<one or two plain sentences>",
- "missing": [{{"tag": "<tag or empty>", "description": "<item>", "quantity": <number>, "page": <number or null>, "reason": "<why>"}}],
- "not_needed": [{{"tag": "<tag as in BOM>", "reason": "<why>"}}]}}"""
+ "missing": [{{"tag": "<tag or empty>", "description": "<item>", "quantity": <number or null>, "page": <number or null>, "reason": "<why>", "sources": ["P3"]}}],
+ "not_needed": [{{"tag": "<tag as in BOM>", "reason": "<why>", "sources": ["M1"]}}]}}"""
 
 
 CLASSIFY_PROMPT = """You are reading a P&ID drawing set of {n} pages, attached in order (page 1 first).
@@ -547,7 +657,7 @@ def classify_pages_with_ai(pdf_path: str, provider: Provider | None = None) -> d
     Returns {"demo_pages": [...], "new_work_pages": [...], "index_page": int|None, "summary": str}
     with 1-based, de-duplicated, in-range page numbers.
     """
-    images = render_pages(pdf_path, limit=40, max_pixels=1600)
+    images = render_pages(pdf_path, limit=MAX_PAGES, max_pixels=1600)
     if not images:
         raise AIError("The drawing has no pages to read.")
     reply, provider = _generate_reply(CLASSIFY_PROMPT.format(n=len(images)), images, provider)
@@ -569,8 +679,57 @@ def classify_pages_with_ai(pdf_path: str, provider: Provider | None = None) -> d
 
 
 def _bom_text(materials: list[dict]) -> str:
-    rows = [f"{m.get('tag_id', '-')} | {m.get('description', '')} | {m.get('quantity', '')}" for m in materials]
+    rows = [f"M{index} | {m.get('tag_id', '-')} | {m.get('description', '')} | "
+            f"{m.get('quantity') if m.get('quantity') is not None else ''}"
+            for index, m in enumerate(materials, 1)]
     return "\n".join(rows) or "(empty)"
+
+
+def _reconcile_review_replies(replies: list[dict]) -> dict:
+    """Merge duplicate page/chunk findings while preserving all source locations."""
+    if sum(len(reply.get("missing") or []) + len(reply.get("not_needed") or [])
+           for reply in replies) > 500:
+        raise AIError("AI returned more findings than the review can safely reconcile.")
+    missing: dict[tuple, dict] = {}
+    not_needed: dict[str, dict] = {}
+    for reply in replies:
+        for item in reply.get("missing") or []:
+            pages = item.get("pages")
+            if not isinstance(pages, list):
+                pages = [item["page"]] if isinstance(item.get("page"), int) else []
+            key = (
+                str(item.get("tag") or "").casefold(),
+                str(item.get("description") or "").casefold(),
+                item.get("quantity"),
+            )
+            target = missing.setdefault(key, {**item, "pages": [], "sources": [], "reasons": []})
+            target["pages"] = sorted(set(target["pages"]) | {page for page in pages if isinstance(page, int)})
+            target["sources"] = sorted(set(target["sources"]) | set(item.get("sources") or []))
+            reason = str(item.get("reason") or "").strip()
+            if reason and reason not in target["reasons"]:
+                target["reasons"].append(reason)
+            target["reason"] = "; ".join(target["reasons"])[:1000]
+            target["page"] = target["pages"][0] if target["pages"] else None
+            target.setdefault("verification_disagreements", []).extend(
+                item.get("verification_disagreements") or [])
+        for item in reply.get("not_needed") or []:
+            tag = str(item.get("tag") or "").upper()
+            target = not_needed.setdefault(tag, {**item, "sources": [], "reasons": []})
+            target["sources"] = sorted(set(target["sources"]) | set(item.get("sources") or []))
+            target.setdefault("verification_disagreements", []).extend(
+                item.get("verification_disagreements") or [])
+            reason = str(item.get("reason") or "").strip()
+            if reason and reason not in target["reasons"]:
+                target["reasons"].append(reason)
+            target["reason"] = "; ".join(target["reasons"])[:1000]
+    summaries = list(dict.fromkeys(str(reply.get("summary") or "").strip()
+                                   for reply in replies if str(reply.get("summary") or "").strip()))
+    return {
+        "key_page": next((reply.get("key_page") for reply in replies if reply.get("key_page") is not None), None),
+        "summary": (" ".join(summaries))[:1800],
+        "missing": list(missing.values()),
+        "not_needed": list(not_needed.values()),
+    }
 
 
 def parse_reply(text: str) -> dict:
@@ -584,10 +743,111 @@ def parse_reply(text: str) -> dict:
     return data
 
 
+def _validate_review_reply(reply: dict, page_count: int, material_count: int) -> None:
+    if (not isinstance(reply.get("key_page"), (int, type(None)))
+            or isinstance(reply.get("key_page"), bool)
+            or (reply.get("key_page") is not None and not 1 <= reply["key_page"] <= page_count)
+            or not isinstance(reply.get("summary", ""), str)
+            or len(reply.get("summary", "")) > 2000):
+        raise AIError("AI returned invalid key-page or summary data.")
+    valid_sources = {f"P{page}" for page in range(1, page_count + 1)}
+    valid_sources.update(f"M{index}" for index in range(1, material_count + 1))
+    for field in ("missing", "not_needed"):
+        items = reply.get(field)
+        if not isinstance(items, list) or len(items) > 500:
+            raise AIError(f"AI returned an invalid {field} list.")
+        for item in items:
+            if not isinstance(item, dict):
+                raise AIError(f"AI returned an invalid {field} entry.")
+            if field == "missing":
+                quantity = item.get("quantity")
+                if (not isinstance(item.get("description"), str) or not item["description"].strip()
+                        or len(item["description"]) > 500
+                        or not isinstance(item.get("tag", ""), str) or len(item.get("tag", "")) > 100
+                        or (quantity is not None and (isinstance(quantity, bool)
+                            or not isinstance(quantity, (int, float))
+                            or not math.isfinite(quantity) or quantity < 0))
+                        or (item.get("page") is not None and (
+                            isinstance(item.get("page"), bool) or not isinstance(item.get("page"), int)
+                            or not 1 <= item["page"] <= page_count))
+                        or (item.get("pages") is not None and (
+                            not isinstance(item.get("pages"), list)
+                            or any(isinstance(page, bool) or not isinstance(page, int)
+                                   or not 1 <= page <= page_count for page in item["pages"])))
+                        or not isinstance(item.get("reason", ""), str)
+                        or len(item.get("reason", "")) > 1000):
+                    raise AIError("AI returned an invalid missing-item finding.")
+            elif (not isinstance(item.get("tag"), str) or not item["tag"].strip()
+                  or len(item["tag"]) > 100 or not isinstance(item.get("reason", ""), str)
+                  or len(item.get("reason", "")) > 1000):
+                raise AIError("AI returned an invalid not-needed finding.")
+            sources = item.get("sources", [])
+            if (not isinstance(sources, list) or len(sources) > 24
+                    or any(not isinstance(source, str) or source not in valid_sources for source in sources)):
+                raise AIError("AI cited an invalid source ID.")
+
+
+def _verify_review_findings(reply: dict, prompt: str, images: list[bytes],
+                            provider: Provider, page_count: int, material_count: int) -> bool:
+    """Optionally attach a second model pass's disagreements without changing findings."""
+    findings = [
+        {"type": kind, "index": index, **item}
+        for kind in ("missing", "not_needed")
+        for index, item in enumerate(reply.get(kind) or [])
+    ]
+    if not findings:
+        return False
+    verify_prompt = (
+        f"{prompt}\n\nINDEPENDENT VERIFICATION TASK:\nCheck the following unverified findings "
+        "against the supplied drawing and scope. Do not edit, approve, or add findings. Return "
+        'JSON only: {"disagreements":[{"type":"missing or not_needed","index":0,'
+        '"reason":"specific contradiction or unsupported claim","page":1 or null,'
+        '"sources":["P1"]}]}. Return an empty list when no disagreement is found. '
+        "A citation is only a locator, not proof.\nFINDINGS:\n"
+        + json.dumps(findings, ensure_ascii=False)
+    )
+    verification, _ = _generate_reply(verify_prompt, images, provider)
+    disagreements = verification.get("disagreements")
+    if not isinstance(disagreements, list) or len(disagreements) > 500:
+        raise AIError("AI returned an invalid verification response.")
+    valid_sources = {f"P{page}" for page in range(1, page_count + 1)}
+    valid_sources.update(f"M{index}" for index in range(1, material_count + 1))
+    for item in disagreements:
+        if not isinstance(item, dict):
+            raise AIError("AI returned an invalid verification disagreement.")
+        kind, index, reason = item.get("type"), item.get("index"), item.get("reason")
+        finding_list = reply.get(kind) if kind in ("missing", "not_needed") else None
+        if (not isinstance(finding_list, list) or isinstance(index, bool) or not isinstance(index, int)
+                or not 0 <= index < len(finding_list) or not isinstance(reason, str)
+                or not reason.strip() or len(reason) > 1000):
+            raise AIError("AI returned an invalid verification disagreement.")
+        page = item.get("page")
+        if page is not None and (isinstance(page, bool) or not isinstance(page, int)
+                                 or not 1 <= page <= page_count):
+            raise AIError("AI returned an invalid verification page.")
+        sources = item.get("sources", [])
+        if (not isinstance(sources, list) or len(sources) > 24
+                or any(not isinstance(source, str) or source not in valid_sources for source in sources)):
+            raise AIError("AI cited an invalid verification source ID.")
+        finding_list[index].setdefault("verification_disagreements", []).append({
+            "reason": reason.strip(), "page": page, "sources": list(dict.fromkeys(sources)),
+        })
+    return True
+
+
 def build_flags(reply: dict, materials: list[dict]) -> list[dict]:
     """Turn the AI's findings into review flags (nothing is applied automatically)."""
     flags: list[dict] = []
     have = {str(m.get("tag_id", "")).upper() for m in materials}
+
+    def item_reason(item: dict) -> str:
+        reason = str(item.get("reason") or "")
+        disagreements = item.get("verification_disagreements") or []
+        if disagreements:
+            notes = "; ".join(entry["reason"] for entry in disagreements if entry.get("reason"))
+            reason = f"{reason} Independent AI check flagged: {notes}".strip()
+        return reason[:1000]
+
     missing = []
     for i, it in enumerate(reply.get("missing") or []):
         if not isinstance(it, dict) or not (it.get("description") or it.get("tag")):
@@ -595,13 +855,18 @@ def build_flags(reply: dict, materials: list[dict]) -> list[dict]:
         tag = str(it.get("tag") or "").strip().upper()
         if tag and tag in have:
             continue
-        page = it.get("page") if isinstance(it.get("page"), int) else None
+        page = it.get("page") if isinstance(it.get("page"), int) and not isinstance(it.get("page"), bool) else None
+        pages = it.get("pages") or ([page] if page else [])
         qty = it.get("quantity")
+        source_ids = list(dict.fromkeys(it.get("sources") or []))
         missing.append({
             "tag": tag or f"AI-{i + 1}", "description": str(it.get("description") or tag)[:80],
-            "type": "ai_suggested", "quantity": qty if isinstance(qty, (int, float)) and qty > 0 else 1,
-            "location": f"p{page}" if page else "", "pages": [page] if page else [],
-            "locations": [], "reason": str(it.get("reason") or "")[:200]})
+            "type": "ai_suggested", "quantity": qty,
+            "location": ", ".join(f"p{item_page}" for item_page in pages), "pages": pages,
+            "locations": [], "reason": item_reason(it)[:500],
+            "source_ids": source_ids, "source_review_required": True,
+            "sources_are_locators_only": True,
+            "verification_disagreements": it.get("verification_disagreements", [])})
     if missing:
         flags.append({"type": "ai_missing_items", "severity": "review", "items": missing,
                       "message": f"AI review suggests {len(missing)} item(s) the scope needs that are not on the BOM."})
@@ -615,7 +880,10 @@ def build_flags(reply: dict, materials: list[dict]) -> list[dict]:
             extras.append({"tag": tag, "description": m.get("description", ""), "type": m.get("type", ""),
                            "quantity": m.get("quantity", 1), "location": m.get("location", ""),
                            "pages": [], "locations": m.get("locations", []),
-                           "reason": str(it.get("reason") or "")[:200]})
+                           "reason": item_reason(it)[:500],
+                           "source_ids": list(dict.fromkeys(it.get("sources") or [])),
+                           "source_review_required": True, "sources_are_locators_only": True,
+                           "verification_disagreements": it.get("verification_disagreements", [])})
     if extras:
         flags.append({"type": "ai_not_needed", "severity": "review", "items": extras,
                       "message": f"AI review suggests {len(extras)} BOM item(s) the scope does not need."})
@@ -628,10 +896,9 @@ def review_with_ai(pid_path: str, scope_text: str, materials: list[dict],
     images = render_pages(pid_path)
     if not images:
         raise AIError("The drawing has no pages to review.")
-    prompt = PROMPT.format(scope=scope_text[:12000], bom=_bom_text(materials))
-    def review_local_pages(local: Provider) -> dict:
+    def review_local_pages(local: Provider, prompt: str) -> dict:
         if len(images) == 1:
-            return parse_reply(local.generate(prompt, images))
+            return _parse_provider_reply(local.generate(prompt, images), local)
         replies = []
         for page_number, image in enumerate(images, 1):
             page_instructions = (
@@ -648,7 +915,7 @@ def review_with_ai(pid_path: str, scope_text: str, materials: list[dict],
                 "from the entire drawing set. Do not treat this partial review as complete."
             )
             try:
-                reply = parse_reply(local.generate(page_prompt, [image]))
+                reply = _parse_provider_reply(local.generate(page_prompt, [image]), local)
             except AIError as exc:
                 raise AIError(f"Local AI review failed on drawing page {page_number}: {exc}") from exc
             if not isinstance(reply.get("missing"), list) or not isinstance(reply.get("not_needed"), list):
@@ -658,16 +925,51 @@ def review_with_ai(pid_path: str, scope_text: str, materials: list[dict],
                     item["page"] = None
             if reply.get("key_page") != page_number:
                 reply["key_page"] = None
+            _validate_review_reply(reply, len(images), len(materials))
             replies.append(reply)
-        return {
-            "key_page": next((reply["key_page"] for reply in replies if reply["key_page"]), None),
-            "summary": "Local AI reviewed pages separately; verify findings across the full drawing set.",
-            "missing": [item for reply in replies for item in reply["missing"]],
-            "not_needed": [item for reply in replies for item in reply["not_needed"]],
-        }
+        combined = _reconcile_review_replies(replies)
+        combined["summary"] = (
+            "Local AI reviewed pages separately; verify findings across the full drawing set. "
+            + combined["summary"]
+        )[:1800]
+        return combined
 
-    reply, provider = _generate_reply(prompt, images, provider, fallback_review=review_local_pages)
+    scope_chunks = _split_text_sections(scope_text, 12000)
+    bom_chunks = _split_text_sections(_bom_text(materials), 8000)
+    chunk_count = max(len(scope_chunks), len(bom_chunks), 1)
+    if chunk_count > 24 or len(images) * chunk_count > 24:
+        raise AIError("Drawing and scope evidence exceeds the supported review workload; divide the source documents.")
+    replies = []
+    providers = []
+    verification_status = "disabled"
+    verification_enabled = bool(load_settings().get("ai_review_verification_enabled", False))
+    if verification_enabled:
+        verification_status = "skipped_local_fallback"
+    for index in range(chunk_count):
+        prompt = PROMPT.format(
+            scope=scope_chunks[index] if index < len(scope_chunks) else "(No additional scope section.)",
+            bom=bom_chunks[index] if index < len(bom_chunks) else "(No additional BOM rows.)",
+            page_count=len(images), material_count=len(materials),
+        )
+        if chunk_count > 1:
+            prompt += (f"\n\nEvidence chunk {index + 1} of {chunk_count}. "
+                       "Do not infer that items or requirements absent from this chunk are absent overall.")
+        reply, used_provider = _generate_reply(
+            prompt, images, provider,
+            fallback_review=lambda local, current_prompt=prompt: review_local_pages(local, current_prompt),
+        )
+        _validate_review_reply(reply, len(images), len(materials))
+        if verification_enabled and used_provider.name != "ollama":
+            _verify_review_findings(reply, prompt, images, used_provider, len(images), len(materials))
+            verification_status = "completed"
+        replies.append(reply)
+        providers.append(used_provider)
+    provider = providers[-1]
+    reply = _reconcile_review_replies(replies)
+    _validate_review_reply(reply, len(images), len(materials))
     key_page = reply.get("key_page")
     return {"flags": build_flags(reply, materials), "summary": str(reply.get("summary") or "")[:400],
             "key_page": key_page if isinstance(key_page, int) else None,
-            "provider": provider.name, "model": provider.model}
+            "provider": provider.name, "model": provider.model,
+            "coverage": {"pages_reviewed": len(images), "scope_bom_chunks_reviewed": chunk_count,
+                         "verification": verification_status}}

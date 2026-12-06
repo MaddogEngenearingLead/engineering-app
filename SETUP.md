@@ -27,7 +27,7 @@ workflow provisions Tesseract from conda-forge, includes package license notices
 and requires bundled OCR to pass its packaged self-test before publication.
 
 ```bash
-git clone https://github.com/MaddogSTD/engineering-app.git
+git clone https://github.com/MaddogEngenearingLead/engineering-app.git
 cd engineering-app
 python -m venv .venv
 source .venv/bin/activate         # Windows Git Bash: source .venv/Scripts/activate
@@ -45,12 +45,19 @@ pip install -r requirements.txt
 | Run the optional HTTP API | `uvicorn app.main:app --reload` → <http://localhost:8000/docs> |
 
 Each job keeps its files and a `bom_exports/` folder (`review.json`, PDF, CSV, JSON).
+The local Ollama model can be changed in **AI settings**; the selected model is
+prepared when fallback is enabled. The settings window can inspect installed
+models, analyze hardware, install models, and test an installed model before use.
+Model sizes and hardware recommendations are estimates. Local AI failure packages
+may include `raw_response.txt`, which can contain drawing- or scope-derived text;
+review those files before sharing.
 
 ## Releasing
-1. Open a PR from a feature branch and merge it into `master`.
-2. Tag the merge: `git tag vX.Y.Z && git push origin vX.Y.Z`.
-3. GitHub Actions (`Build GUI`) stamps the version, builds and self-tests both apps, and publishes
-   `JobManager-windows.zip` and `JobManager-macos.zip` to the release. Installed apps offer the update.
+1. Add release-specific notes under `.github/release-notes/vX.Y.Z.md` and update user/developer documentation.
+2. Open a PR from a feature branch and merge it into `master`.
+3. Tag the merge with the next unused version: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+4. GitHub Actions (`Build GUI`) creates a draft release, stamps the tag version, builds and self-tests both apps,
+   uploads `JobManager-windows.zip` and `JobManager-macos.zip`, then publishes the release. Installed apps offer the update.
 
 The workflow needs a repository secret `UPDATE_TOKEN` (read-only, Contents: read) so installed
 apps of a private repository can check for updates.
@@ -63,9 +70,10 @@ Environment overrides (`.env`): `APP_NAME`, `ENVIRONMENT`, `UPLOAD_DIR` (default
 ## Troubleshooting
 - **`ModuleNotFoundError`** – activate the virtual environment and re-run `pip install -r requirements.txt`.
 - **Tk errors on Linux** – install `python3-tk`.
-- **Local AI returns no answer** – the app retries empty chat responses and then tries
-  Ollama's generate endpoint; this can take extra time and does not guarantee success.
-  If the scan still fails, use **Open debug reports** and review the report before sharing
-  it. New reports are in the `error` folder beside the jobs folder.
+- **Local AI returns no answer** – check the selected model is installed and use **Test selected**
+  in AI settings. The app retries empty chat responses and then tries Ollama's generate endpoint;
+  this can take extra time and does not guarantee success. If the scan still fails, use
+  **Open debug reports**. A local failure package may include a raw response with source-derived
+  text; review all files before sharing. New reports are in the `error` folder beside the jobs folder.
 - **"Failed to load Python DLL" after an update** – fixed in v0.1.5; if you are on an older
   version, download and extract the latest `JobManager-windows.zip` once by hand.

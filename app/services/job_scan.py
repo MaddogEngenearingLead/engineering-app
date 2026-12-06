@@ -219,7 +219,8 @@ def _run_ai(result: dict, pid_path: str, scope_text: str, materials: list[dict])
 
     review = ai_review.review_with_ai(pid_path, scope_text, materials)
     result.setdefault("flags", []).extend(review["flags"])
-    result["ai_review"] = {k: review[k] for k in ("provider", "model", "summary", "key_page")}
+    result["ai_review"] = {k: review[k] for k in ("provider", "model", "summary", "key_page", "coverage")
+                           if k in review}
     return f"AI review: {review['summary']}" if review["summary"] else "AI review done."
 
 

@@ -290,7 +290,6 @@ def test_ai_scope_draft_groups_tasks_and_keeps_only_valid_evidence(tmp_path, mon
             {"title": "Phase 1: Mechanical work", "tasks": [
                 {"text": "Install V-101.", "sources": ["P1"], "verify": False},
                 {"text": "Install all 12 inch flanges.", "sources": ["BOM-11"], "verify": True},
-                {"text": "Invented task.", "sources": ["P999"], "verify": False},
             ]},
         ],
         }
@@ -301,8 +300,18 @@ def test_ai_scope_draft_groups_tasks_and_keeps_only_valid_evidence(tmp_path, mon
     assert "Phase 1: Mechanical work" in draft["text"]
     assert "drawing page 1" in draft["text"]
     assert "BOM item 11, drawing page 4" in draft["text"]
-    assert "P999" not in draft["text"] and "Invented task" not in draft["text"]
     assert "[VERIFY]" in draft["text"]
+
+
+def test_scope_ai_formatter_rejects_unknown_source_ids():
+    from app.services.scope_work import _format_ai_scope
+
+    with pytest.raises(ValueError, match="source ID"):
+        _format_ai_scope({"sections": [
+            {"title": "Phase 1", "tasks": [
+                {"text": "Invented task.", "sources": ["P999"], "verify": True}
+            ]}
+        ]}, {"P1"})
 
 
 def test_ai_scope_draft_failure_blocks_scope_draft(tmp_path, monkeypatch):

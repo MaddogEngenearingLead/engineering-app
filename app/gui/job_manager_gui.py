@@ -557,7 +557,7 @@ class AISettingsWindow(tk.Toplevel):
         self.ai = ai_review
         self.settings = ai_review.load_settings()
         self.title("AI settings")
-        self.geometry("680x700")
+        self.geometry("760x900")
         self.scroller = ScrollFrame(self, padx=20, pady=20)
         self.scroller.pack(fill="both", expand=True)
         self.body = self.scroller.body
@@ -566,6 +566,7 @@ class AISettingsWindow(tk.Toplevel):
             "bundled local Ollama is used only if it is unavailable or fails. "
             "Ollama starts automatically and downloads its model on first launch."),
             justify="left", wraplength=600).pack(anchor="w")
+        self._build_local_model_controls()
         tk.Label(self.body, text="Provider:").pack(anchor="w", pady=(12, 0))
         self.labels = {cls.label: name for name, cls in ai_review.PROVIDERS.items()}
         self.provider = ttk.Combobox(self.body, values=list(self.labels), state="readonly", width=44)
@@ -611,6 +612,148 @@ class AISettingsWindow(tk.Toplevel):
         tk.Button(row, text="Cancel", command=self.destroy, width=10).pack(side="right", padx=(6, 0))
         tk.Button(row, text="Save", command=self.save, width=10, bg="#2196F3", fg="white").pack(side="right")
 
+    def _build_local_model_controls(self):
+        from app.services.ollama_config import SUPPORTED_VISION_MODELS
+
+        section = ttk.LabelFrame(self.body, text="Local Ollama vision model", padding=10)
+        section.pack(fill="x", pady=(14, 4))
+        self.local_model = tk.StringVar(value=self.settings.get("ollama_model", "qwen3-vl:4b"))
+        ttk.Combobox(section, textvariable=self.local_model, values=SUPPORTED_VISION_MODELS,
+                     state="readonly", width=28).grid(row=0, column=0, sticky="w")
+        self.model_status = tk.Label(section, text="Installed models have not been checked.",
+                                     justify="left", anchor="w", wraplength=650)
+        self.model_status.grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 2))
+        self.hardware_status = tk.Label(section, text="Hardware capability has not been analyzed.",
+                                        justify="left", anchor="w", wraplength=650)
+        self.hardware_status.grid(row=2, column=0, columnspan=3, sticky="w", pady=2)
+        self.recommendation_status = tk.Label(section, text="", justify="left", anchor="w",
+                                              wraplength=650)
+        self.recommendation_status.grid(row=3, column=0, columnspan=3, sticky="w", pady=(2, 6))
+        self.model_progress = ttk.Progressbar(section, mode="determinate", maximum=100, length=360)
+        self.model_progress.grid(row=4, column=0, columnspan=3, sticky="w")
+        self.model_action_status = tk.Label(section, text="", justify="left", anchor="w")
+        self.model_action_status.grid(row=5, column=0, columnspan=3, sticky="w", pady=(2, 4))
+        self.verify_ai_findings = tk.BooleanVar(
+            value=bool(self.settings.get("ai_review_verification_enabled", False)))
+        ttk.Checkbutton(
+            section,
+            text="Run an optional second AI pass to flag disagreements (may increase latency and API cost)",
+            variable=self.verify_ai_findings,
+        ).grid(row=6, column=0, columnspan=3, sticky="w", pady=(2, 6))
+        buttons = ttk.Frame(section)
+        buttons.grid(row=7, column=0, columnspan=3, sticky="w")
+        ttk.Button(buttons, text="Refresh models", command=self._refresh_local_models).pack(side="left")
+        ttk.Button(buttons, text="Analyze system", command=self._analyze_local_hardware).pack(side="left", padx=4)
+        ttk.Button(buttons, text="Install selected", command=self._install_local_model).pack(side="left", padx=4)
+        ttk.Button(buttons, text="Test selected", command=self._test_local_model).pack(side="left", padx=4)
+        self._analyze_local_hardware()
+        if self.settings.get("ollama_fallback_enabled", True):
+            self._refresh_local_models()
+        else:
+            self.model_status.configure(text="Local fallback is disabled; refresh is available on request.")
+
+    def _local_action(self, title, action, finished):
+        self.model_action_status.configure(text=title)
+        self.model_progress.configure(value=0)
+
+        def work():
+            try:
+                result = action()
+                error = None
+            except Exception as exc:
+                result, error = None, str(exc)
+            try:
+                self.after(0, lambda: finished(result, error))
+            except tk.TclError:
+                pass
+
+        threading.Thread(target=work, name="ollama-settings", daemon=True).start()
+
+    def _refresh_local_models(self):
+        from app.services.ollama_runtime import installed_models
+
+        def finished(models, error):
+            if error:
+                self.model_status.configure(text=f"Could not list installed models: {error}")
+                return
+            installed = set(models)
+            from app.services.ollama_config import SUPPORTED_VISION_MODELS
+            lines = ["Installed models:"] + [
+                f"{'✓' if model in installed else '✗'} {model}"
+                for model in SUPPORTED_VISION_MODELS
+            ]
+            self.model_status.configure(text="\n".join(lines))
+
+        self._local_action("Checking installed models...", installed_models, finished)
+
+    def _analyze_local_hardware(self):
+        from app.services.ollama_management import analyze_hardware, recommendations
+
+        def finished(hardware, error):
+            if error:
+                self.hardware_status.configure(text=f"Hardware analysis failed: {error}")
+                return
+            self.hardware_status.configure(text=(
+                f"CPU: {hardware['cpu']} ({hardware['cores']} cores / {hardware['threads']} threads)\n"
+                f"RAM: {hardware['ram_gb']} GB total / {hardware['available_ram_gb']} GB available\n"
+                f"GPU: {hardware['gpu']} ({hardware['gpu_vendor']}); VRAM: {hardware['vram_gb']} GB"
+            ))
+            rows = recommendations(hardware)
+            selected = self.local_model.get()
+            self.recommendation_status.configure(text="Model guidance (approximate; actual speed varies):\n" +
+                "\n".join(
+                    f"{'▶ ' if row['model'] == selected else ''}{row['model']}: {row['status']} — "
+                    f"{row['speed']}, {row['accuracy']} accuracy; best for {row['best_for']}"
+                    for row in rows
+                ))
+
+        self._local_action("Analyzing hardware...", analyze_hardware, finished)
+
+    def _install_local_model(self):
+        from app.services.ollama_runtime import install_model
+
+        model = self.local_model.get()
+
+        def action():
+            def progress(_model, completed, total):
+                percent = int(completed * 100 / total) if total else 0
+                try:
+                    self.after(0, lambda: (
+                        self.model_progress.configure(value=percent),
+                        self.model_action_status.configure(
+                            text=f"Downloading {model}: {completed / 1e9:.2f} / {total / 1e9:.2f} GB")
+                    ))
+                except tk.TclError:
+                    pass
+            install_model(model, progress)
+            return model
+
+        def finished(installed, error):
+            if error:
+                self.model_action_status.configure(text=f"Installation failed: {error}")
+                messagebox.showerror("Ollama model installation", error, parent=self)
+                return
+            self.model_progress.configure(value=100)
+            self.model_action_status.configure(text=f"{installed} installed.")
+            self._refresh_local_models()
+
+        self._local_action(f"Installing {model}...", action, finished)
+
+    def _test_local_model(self):
+        from app.services.ollama_runtime import validate_model
+
+        model = self.local_model.get()
+
+        def finished(description, error):
+            if error:
+                self.model_action_status.configure(text=f"Model test failed: {error}")
+                messagebox.showerror("Ollama model test", error, parent=self)
+                return
+            self.model_action_status.configure(text=f"PASS — image response: {description}")
+            messagebox.showinfo("Ollama model test", f"{model} passed the image/JSON test.", parent=self)
+
+        self._local_action(f"Testing {model}...", lambda: validate_model(model), finished)
+
     def _remember_fields(self):
         for field, value in (("api_keys", self.key.get()), ("models", self.model.get()),
                              ("base_urls", self.base_url.get())):
@@ -652,7 +795,9 @@ class AISettingsWindow(tk.Toplevel):
             messagebox.showwarning("AI settings", "Enter a vision-capable model ID for this provider.", parent=self)
             return
         self._remember_fields()
-        self.settings.update(enabled=True, api_key=key, provider=self.active_provider)
+        self.settings.update(enabled=True, api_key=key, provider=self.active_provider,
+                             ollama_model=self.local_model.get(),
+                             ai_review_verification_enabled=bool(self.verify_ai_findings.get()))
         self.ai.save_settings(self.settings)
         self.destroy()
 

@@ -410,13 +410,17 @@ def test_ai_review_flags_and_answers(tmp_path, monkeypatch):
 
         def generate(self, prompt, images):
             assert "PCV-101" in prompt and images
-            return ('```json\n{"key_page": 2, "summary": "ok", "missing": [{"tag": "", "description": "Gasket",'
-                    ' "quantity": 4, "page": 3, "reason": "scope"}, {"tag": "PCV-101", "description": "x"}],'
-                    ' "not_needed": [{"tag": "TK-1", "reason": "reference only"}, {"tag": "NOPE-1"}]}\n```')
+            return ('```json\n{"key_page": 1, "summary": "ok", "missing": [{"tag": "", "description": "Gasket",'
+                    ' "quantity": 4, "page": 1, "reason": "scope"}, {"tag": "NEW-2", "description": "x",'
+                    ' "quantity": null, "page": null, "reason": "check"}],'
+                    ' "not_needed": [{"tag": "TK-1", "reason": "reference only"},'
+                    ' {"tag": "NOPE-1", "reason": "not in BOM"}]}\n```')
 
     monkeypatch.setattr(ai_review, "render_pages", lambda p: [b"png"])
     out = ai_review.review_with_ai("x.pdf", "scope", materials, provider=Fake("k"))
-    assert out["key_page"] == 2 and [f["type"] for f in out["flags"]] == ["ai_missing_items", "ai_not_needed"]
+    assert out["key_page"] == 1 and [f["type"] for f in out["flags"]] == ["ai_missing_items", "ai_not_needed"]
+    assert out["flags"][0]["items"][1]["quantity"] is None
+    assert out["flags"][0]["items"][1]["source_review_required"] is True
     qs = {q["flag_type"]: q for q in build_questions(out["flags"], materials)}
     apply_answer(materials, qs["ai_missing_items"], {"checks": ["AI-1"]})
     assert any(m["description"] == "Gasket" and m["quantity"] == 4 for m in materials)

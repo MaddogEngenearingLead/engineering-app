@@ -13,7 +13,7 @@ def _fallback_enabled(ai_review) -> bool:
     return bool(ai_review.load_settings().get("ollama_fallback_enabled", True))
 
 
-def _report(message: str, completed: int, total: int = 4) -> None:
+def _report(message: str, completed: int | None = None, total: int | None = None) -> None:
     callback = _PROGRESS.get()
     if callback:
         try:
@@ -41,9 +41,10 @@ def install() -> None:
                 )
             match = re.search(r"image is page (\d+) of the original (\d+)-page", prompt)
             if match:
-                _report(f"Ollama fallback: reviewing drawing page {match.group(1)} of {match.group(2)}", 3)
+                _report(f"Ollama fallback: reviewing drawing page {match.group(1)} of {match.group(2)}",
+                        int(match.group(1)), int(match.group(2)))
             else:
-                _report("Ollama fallback: reviewing drawing", 3)
+                _report("Ollama fallback: reviewing drawing", 0, len(images))
             return super().generate(prompt, images)
 
     ai_review.OllamaProvider = ConfigurableOllamaProvider
@@ -112,12 +113,14 @@ def install() -> None:
     def run_job_scan_with_progress(jm, job_number, demo_pages=None, new_work_pages=None,
                                    progress_callback=None):
         token = _PROGRESS.set(progress_callback)
-        _report("Preparing job scan", 0)
+        ollama_runtime.set_progress_callback(progress_callback)
+        _report("Preparing job scan", 0, 0)
         try:
             outcome = original_scan(jm, job_number, demo_pages, new_work_pages)
-            _report("Scan finished", 4)
+            _report("Scan finished", 0, 0)
             return outcome
         finally:
+            ollama_runtime.set_progress_callback(None)
             _PROGRESS.reset(token)
 
     job_scan.run_job_scan = run_job_scan_with_progress
@@ -137,10 +140,7 @@ def _install_gui_hooks(gui) -> None:
 
         def visit(widget):
             for child in widget.winfo_children():
-                if isinstance(child, gui.ttk.Progressbar):
-                    child.stop()
-                    child.configure(mode="determinate", maximum=progress[2], value=progress[1])
-                elif isinstance(child, gui.tk.Label) and child.cget("text") == "Generating BOM...":
+                if isinstance(child, gui.tk.Label) and child.cget("text") == "Generating BOM...":
                     child.configure(text=progress[0])
                 visit(child)
         visit(parent)
@@ -157,7 +157,7 @@ def _install_gui_hooks(gui) -> None:
         if job_number in self.running:
             return
         self._scan_progress = getattr(self, "_scan_progress", {})
-        self._scan_progress[job_number] = ("Preparing job scan", 0, 4)
+        self._scan_progress[job_number] = ("Preparing job scan", 0, 0)
         self.running.add(job_number)
         self.show_dashboard()
 
