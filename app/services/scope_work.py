@@ -88,23 +88,13 @@ def _drawing_evidence(pdf_path: Path) -> tuple[str, set[str], list[tuple[int, st
                 start, end = max(0, index - 1), min(len(lines), index + 2)
                 selected.extend(lines[start:end])
             excerpt = " ".join(dict.fromkeys(selected))
-            excerpt = excerpt[:3500]
             if excerpt:
                 pages.append((page_no, excerpt))
             for line in lines:
                 if 12 <= len(line) <= 400 and _WORK_NOTE.search(line):
                     notes.append((page_no, line))
-    # Keep context bounded while retaining evidence from the whole drawing set.
-    chosen = []
-    chosen_pages = set()
-    char_count = 0
-    for page_no, excerpt in pages:
-        block = f"P{page_no}: {excerpt}"
-        if char_count + len(block) > 40000:
-            continue
-        chosen.append(block)
-        chosen_pages.add(f"P{page_no}")
-        char_count += len(block)
+    chosen = [f"P{page_no}: {excerpt}" for page_no, excerpt in pages]
+    chosen_pages = {f"P{page_no}" for page_no, _ in pages}
     evidence = "\n".join(chosen) or "(No work-related drawing text was extracted.)"
     return evidence, chosen_pages, notes
 
@@ -142,27 +132,30 @@ def _bom_evidence(materials: list[dict]) -> tuple[str, set[str], dict[str, str]]
 
 def _format_ai_scope(reply: dict, valid_sources: set[str], source_labels: dict[str, str] | None = None) -> str:
     sections = reply.get("sections")
-    if not isinstance(sections, list):
+    if not isinstance(sections, list) or len(sections) > 24:
         raise ValueError("AI returned an invalid scope structure.")
     lines = ["Draft Scope of Work (AI-assisted; review and approve before use)."]
     task_count = 0
-    for section in sections[:12]:
+    for section in sections:
         if not isinstance(section, dict):
-            continue
+            raise ValueError("AI returned an invalid scope section.")
         title = section.get("title")
         tasks = section.get("tasks")
-        if not isinstance(title, str) or not title.strip() or len(title) > 140 or not isinstance(tasks, list):
-            continue
+        if (not isinstance(title, str) or not title.strip() or len(title) > 140
+                or not isinstance(tasks, list) or len(tasks) > 100):
+            raise ValueError("AI returned an invalid scope section.")
         section_lines = []
-        for task in tasks[:50]:
+        for task in tasks:
             if not isinstance(task, dict):
-                continue
+                raise ValueError("AI returned an invalid scope task.")
             text = task.get("text")
             sources = task.get("sources")
-            if not isinstance(text, str) or not text.strip() or len(text) > 800 or not isinstance(sources, list):
-                continue
-            source_ids = list(dict.fromkeys(source for source in sources
-                                           if isinstance(source, str) and source in valid_sources))
+            if (not isinstance(text, str) or not text.strip() or len(text) > 800
+                    or not isinstance(sources, list) or not sources):
+                raise ValueError("AI returned a scope task without traceable source citations.")
+            if any(not isinstance(source, str) or source not in valid_sources for source in sources):
+                raise ValueError("AI cited a source ID without traceable drawing or BOM evidence.")
+            source_ids = list(dict.fromkeys(sources))
             if not source_ids:
                 continue
             references = []
@@ -246,7 +239,8 @@ def create_scope_draft(jm: JobManager, job_number: str, pid_path: Path, result: 
     ai_draft = ai_review.draft_scope_with_ai(drawing_evidence, bom_evidence, review_index=text)
     text = _format_ai_scope(ai_draft, page_sources | bom_sources, bom_labels)
     draft_info = {"generation_method": "ai",
-                  "ai_provider": ai_draft["provider"], "ai_model": ai_draft["model"]}
+                  "ai_provider": ai_draft["provider"], "ai_model": ai_draft["model"],
+                  "evidence_coverage": ai_draft.get("coverage", {})}
     draft = {
         "pid_file": str(pid_path.resolve()),
         "pid_sha256": _digest(pid_path),

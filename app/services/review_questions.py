@@ -118,7 +118,14 @@ def _question(i: int, f: dict, materials: list[dict]) -> dict | None:
 
     if t in ("ai_missing_items", "ai_not_needed"):
         missing = t == "ai_missing_items"
-        notes = "\n".join(f"- {it['tag']}: {it.get('reason') or 'no reason given'}" for it in f["items"])
+        def item_note(item: dict) -> str:
+            reason = item.get("reason") or "no reason given"
+            source_ids = item.get("source_ids") or []
+            citation = (f" [Source IDs: {', '.join(source_ids)}; locator only, verify support]"
+                        if source_ids else " [No source ID returned; locate and verify manually]")
+            return f"- {item['tag']}: {reason}{citation}"
+
+        notes = "\n".join(item_note(item) for item in f["items"])
         return {**base, "kind": "checklist", "items": f["items"],
                 "locations": _item_locations(f["items"]),
                 "title": ("AI: items the scope needs but the BOM lacks" if missing

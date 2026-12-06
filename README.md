@@ -246,7 +246,7 @@ and approve all generated scope language before use; matching evidence reference
 do not establish authorization or prove a complete takeoff. AI's missing/unneeded
 item suggestions change nothing until you approve them.
 
-Ollama is bundled with the Windows and macOS apps and starts in the background when the app launches if fallback is enabled. On first start it downloads `qwen3-vl:4b` (about 3.3 GB) into the app's local data folder;
+Ollama is bundled with the Windows and macOS apps and starts in the background when the app launches if fallback is enabled. The **Local Ollama vision model** setting defaults to `qwen3-vl:4b` for existing settings and downloads the selected model on first use; model sizes vary by version. AI settings can list installed models, analyze CPU/RAM/GPU capability, show advisory model recommendations, install supported models with download progress, and test an installed model using a generated diagram image. Hardware requirements and quality ratings are estimates, not performance guarantees. [`d3:9b`](https://ollama.com/library/d3) is listed as experimental (about 10 GB, version-dependent): it accepts image input but is a visual decision model, not yet verified for Engineering App's open-ended P&ID/BOM review, so it is not the default.
 The fallback connects to Ollama on `127.0.0.1:11434`, reusing an existing server
 or starting the bundled one. The first model download requires DNS and HTTPS
 access to Ollama's registry; if it fails, restore access and retry the scan. A
@@ -260,13 +260,19 @@ JSON, and generated findings require review.
 When a desktop job scan fails, the app saves a JSON debug report in an `error`
 folder beside the jobs folder and offers to save a copy. Earlier reports remain
 in the jobs folder's `diagnostics` directory. Use **Open debug reports**
-on the dashboard to find reports later. Reports include the job number, app version,
-failure stage, exception types and provider error codes, but not exception messages,
-file paths, drawing or scope content, or API keys. Review a report before sharing it.
+on the dashboard to find reports later. The JSON report includes the job number,
+app version, failure stage, exception types and provider error codes, but not API
+keys or exception messages. Local Ollama failures that include an unusable response
+also save `raw_response.txt` and `request_metadata.json` in a per-failure subfolder;
+raw output may contain drawing or scope-derived text, so review it before sharing.
 Ollama's error details are displayed locally in the failure message, not in the report.
 When the primary provider fails, Ollama reviews drawing pages individually to
-reduce vision context usage; page-level results are unverified and may lack
-cross-page context, so check the complete drawing set.
+reduce vision context usage. Evidence is split on page/section boundaries with
+coverage recorded for scope drafts; duplicated findings are reconciled and every
+finding remains unverified for human review. Progress labels name the current scan
+stage or page instead of presenting estimated percentages. AI semantic results are
+not cached; large evidence workloads that exceed configured limits fail explicitly
+rather than silently dropping pages or source sections.
 
 Scope approval checks that the drawing used to prepare the draft is unchanged
 and that the job's primary P&ID has not changed. A recorded primary drawing

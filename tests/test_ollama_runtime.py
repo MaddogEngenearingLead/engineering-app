@@ -50,7 +50,7 @@ def test_owned_server_is_waited_for_after_termination(monkeypatch):
 
 def test_ollama_chat_sends_images_and_json_mode(monkeypatch):
     seen = {}
-    monkeypatch.setattr(ollama_runtime, "ensure_model", lambda: None)
+    monkeypatch.setattr(ollama_runtime, "ensure_model", lambda *_args: None)
 
     def request(path, payload, timeout):
         seen.update(path=path, payload=payload, timeout=timeout)
@@ -140,6 +140,63 @@ def test_model_preparation_checks_download_status(monkeypatch):
         ollama_runtime.ensure_model()
 
 
+def test_installed_models_and_progress_reporting(monkeypatch):
+    seen = []
+    events = [
+        b'{"status":"downloading","total":100,"completed":50}\n',
+        b'{"status":"success"}\n',
+    ]
+    monkeypatch.setattr(ollama_runtime, "ensure_server", lambda: None)
+    monkeypatch.setattr(ollama_runtime, "_request", lambda *args, **kwargs: {
+        "models": [{"name": "qwen3-vl:4b"}]})
+    monkeypatch.setattr(ollama_runtime.urllib.request, "urlopen", lambda *args, **kwargs: io.BytesIO(b"".join(events)))
+
+    assert ollama_runtime.installed_models() == ["qwen3-vl:4b"]
+    ollama_runtime.install_model("qwen3-vl:4b",
+                                 lambda model, complete, total: seen.append((model, complete, total)))
+    assert seen == [("qwen3-vl:4b", 50, 100)]
+
+
+def test_model_validation_requires_image_and_json_response(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(ollama_runtime, "installed_models", lambda: ["gemma3:4b"])
+
+    def chat(model, prompt, images, json_mode):
+        seen.update(model=model, prompt=prompt, images=images, json_mode=json_mode)
+        return '{"image_received":true,"description":"A box connected to a line."}'
+
+    monkeypatch.setattr(ollama_runtime, "_chat_once", chat)
+    assert "box connected" in ollama_runtime.validate_model("gemma3:4b")
+    assert seen["model"] == "gemma3:4b" and seen["json_mode"] is True
+    assert len(seen["images"]) == 1 and seen["images"][0].startswith(b"\x89PNG")
+
+
+def test_settings_choose_supported_local_model_and_keep_legacy_default(tmp_path, monkeypatch):
+    from app.services import ai_review
+
+    monkeypatch.setenv("AI_SETTINGS_FILE", str(tmp_path / "settings.json"))
+    assert ai_review.load_settings()["ollama_model"] == "qwen3-vl:4b"
+    ai_review.save_settings({"ollama_model": "qwen2.5-vl:7b"})
+    assert ai_review.load_settings()["ollama_model"] == "qwen2.5-vl:7b"
+    assert ai_review.OllamaProvider().model == "qwen2.5-vl:7b"
+    ai_review.save_settings({"ollama_model": "unknown:model"})
+    assert ai_review.load_settings()["ollama_model"] == "qwen3-vl:4b"
+
+
+def test_hardware_recommendations_include_all_supported_models(monkeypatch):
+    from app.services import ollama_management
+    from app.services.ollama_config import DEFAULT_OLLAMA_MODEL, MODEL_PROFILES, SUPPORTED_VISION_MODELS
+
+    hardware = {"ram_gb": 64, "vram_gb": 24}
+    rows = ollama_management.recommendations(hardware)
+    assert {row["model"] for row in rows} == set(SUPPORTED_VISION_MODELS)
+    assert DEFAULT_OLLAMA_MODEL == "qwen3-vl:4b"
+    assert MODEL_PROFILES["d3:9b"]["accuracy"] == "Experimental"
+    assert all(row["status"] in {
+        "Recommended", "Supported", "Not Recommended", "Insufficient Hardware"
+    } for row in rows)
+
+
 def test_chat_retries_without_json_mode_on_empty_content(monkeypatch):
     from app.services import ollama_runtime as rt
 
@@ -150,7 +207,7 @@ def test_chat_retries_without_json_mode_on_empty_content(monkeypatch):
         content = "" if "format" in payload else '{"ok": true}'
         return {"message": {"content": content}}
 
-    monkeypatch.setattr(rt, "ensure_model", lambda: None)
+    monkeypatch.setattr(rt, "ensure_model", lambda *_args: None)
     monkeypatch.setattr(rt, "_request", fake_request)
     assert rt.chat("m", "p", []) == '{"ok": true}'
     assert len(calls) == 2 and "format" not in calls[1]
@@ -159,7 +216,7 @@ def test_chat_retries_without_json_mode_on_empty_content(monkeypatch):
 def test_chat_reports_response_error_code(monkeypatch):
     from app.services import ollama_runtime as rt
 
-    monkeypatch.setattr(rt, "ensure_model", lambda: None)
+    monkeypatch.setattr(rt, "ensure_model", lambda *_args: None)
 
     def request(path, *args, **kwargs):
         if path == "/api/chat":
@@ -175,7 +232,7 @@ def test_chat_reports_response_error_code(monkeypatch):
 def test_chat_falls_back_to_generate_when_chat_has_thinking_only(monkeypatch):
     from app.services import ollama_runtime as rt
 
-    monkeypatch.setattr(rt, "ensure_model", lambda: None)
+    monkeypatch.setattr(rt, "ensure_model", lambda *_args: None)
     calls = []
 
     def request(path, payload=None, timeout=10):
@@ -195,7 +252,7 @@ def test_chat_falls_back_to_generate_when_chat_has_thinking_only(monkeypatch):
 
 def test_generate_retries_without_json_and_fails_after_four_attempts(monkeypatch):
     calls = []
-    monkeypatch.setattr(ollama_runtime, "ensure_model", lambda: None)
+    monkeypatch.setattr(ollama_runtime, "ensure_model", lambda *_args: None)
 
     def request(path, payload=None, timeout=10):
         calls.append((path, payload))
@@ -212,7 +269,7 @@ def test_generate_retries_without_json_and_fails_after_four_attempts(monkeypatch
 
 def test_chat_does_not_retry_http_errors(monkeypatch):
     calls = []
-    monkeypatch.setattr(ollama_runtime, "ensure_model", lambda: None)
+    monkeypatch.setattr(ollama_runtime, "ensure_model", lambda *_args: None)
 
     def request(path, payload=None, timeout=10):
         calls.append(path)

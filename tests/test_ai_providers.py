@@ -82,6 +82,93 @@ def test_ai_scope_draft_requests_text_only_grounded_output():
     assert draft["sections"][0]["tasks"][0]["sources"] == ["P3", "BOM-12"]
 
 
+def test_scope_draft_chunks_long_evidence_and_tracks_coverage():
+    calls = []
+
+    class FakeProvider:
+        name, model = "test", "test-model"
+
+        def generate(self, prompt, images):
+            assert images == []
+            calls.append(prompt)
+            return '{"sections":[{"title":"Review","tasks":[{"text":"Confirm work.",' \
+                   '"sources":["P1"],"verify":true}]}]}'
+
+    draft = ai_review.draft_scope_with_ai("P1: " + ("drawing text " * 1200), "BOM-1 | Valve",
+                                          provider=FakeProvider())
+    assert len(calls) == 3  # two source chunks plus cross-chunk reconciliation
+    assert draft["coverage"]["chunks_reviewed"] == 2
+    assert "drawing text" in calls[0] and "drawing text" in calls[1]
+
+
+def test_review_chunks_long_scope_and_reconciles_coverage(monkeypatch):
+    calls = []
+
+    class FakeProvider:
+        name, model = "test", "test-model"
+
+        def generate(self, prompt, images):
+            assert images == [b"page"]
+            calls.append(prompt)
+            return '{"key_page":1,"summary":"Reviewed.","missing":[],"not_needed":[]}'
+
+    monkeypatch.setattr(ai_review, "render_pages", lambda _path: [b"page"])
+    result = ai_review.review_with_ai("drawing.pdf", "Install valve. " * 1400, [], FakeProvider())
+    assert len(calls) == 2
+    assert result["coverage"] == {"pages_reviewed": 1, "scope_bom_chunks_reviewed": 2,
+                                  "verification": "disabled"}
+
+
+def test_review_reconciliation_merges_duplicate_findings_and_preserves_pages():
+    replies = [
+        {"missing": [{"tag": "V-1", "description": "Valve", "quantity": None, "page": 1,
+                      "reason": "check", "sources": ["P1"]}], "not_needed": []},
+        {"missing": [{"tag": "V-1", "description": "Valve", "quantity": None, "page": 2,
+                      "reason": "check", "sources": ["P2"]}], "not_needed": []},
+    ]
+    result = ai_review._reconcile_review_replies(replies)
+    assert len(result["missing"]) == 1
+    assert result["missing"][0]["pages"] == [1, 2]
+    assert result["missing"][0]["sources"] == ["P1", "P2"]
+
+
+def test_optional_ai_verification_only_adds_human_review_disagreements(monkeypatch):
+    class FakeProvider:
+        name, model = "cloud", "test-model"
+
+        def generate(self, prompt, images):
+            if "INDEPENDENT VERIFICATION TASK" in prompt:
+                return ('{"disagreements":[{"type":"missing","index":0,'
+                        '"reason":"Drawing note appears to show this item already installed.",'
+                        '"page":1,"sources":["P1"]}]}')
+            return ('{"key_page":1,"summary":"Review.","missing":[{"tag":"V-1",'
+                    '"description":"Valve","quantity":null,"page":1,"reason":"scope",'
+                    '"sources":["P1"]}],"not_needed":[]}')
+
+    monkeypatch.setattr(ai_review, "load_settings", lambda: {
+        "ai_review_verification_enabled": True,
+    })
+    monkeypatch.setattr(ai_review, "render_pages", lambda _path: [b"page"])
+    result = ai_review.review_with_ai("drawing.pdf", "Install valve.", [], FakeProvider())
+    item = result["flags"][0]["items"][0]
+    assert item["source_review_required"] is True
+    assert "Independent AI check flagged" in item["reason"]
+    assert item["verification_disagreements"][0]["sources"] == ["P1"]
+    assert result["coverage"]["verification"] == "completed"
+
+
+def test_ai_review_questions_show_source_locators_and_caveat():
+    from app.services.review_questions import build_questions
+
+    question = build_questions([{
+        "type": "ai_missing_items",
+        "items": [{"tag": "V-1", "description": "Valve", "reason": "Not on BOM",
+                   "source_ids": ["P2", "M1"]}],
+    }], [])[0]
+    assert "Source IDs: P2, M1" in question["question"]
+    assert "locator only, verify support" in question["question"]
+
+
 def test_ai_uses_local_ollama_only_after_primary_provider_fails(monkeypatch):
     class Primary:
         name, model = "primary", "cloud-model"
@@ -93,7 +180,7 @@ def test_ai_uses_local_ollama_only_after_primary_provider_fails(monkeypatch):
         name, model = "ollama", "qwen3-vl:4b"
 
         def generate(self, prompt, images):
-            return '{"key_page": 2, "summary": "Local review.", "missing": [], "not_needed": []}'
+            return '{"key_page": null, "summary": "Local review.", "missing": [], "not_needed": []}'
 
     monkeypatch.setattr(ai_review, "get_provider", lambda *_args, **_kwargs: Primary())
     monkeypatch.setattr(ai_review, "OllamaProvider", Local)
@@ -266,6 +353,11 @@ def test_ai_failure_report_retains_http_codes_and_request_sizes(monkeypatch, tmp
          "category": "image_or_vision", "model": ollama_runtime.OLLAMA_MODEL},
     ]
     assert "confidential" not in json.dumps(report)
+    package = tmp_path / next(path.stem for path in tmp_path.glob("scan-failure-*.json"))
+    assert (package / "raw_response.txt").read_text() == ""
+    metadata = json.loads((package / "request_metadata.json").read_text())
+    assert metadata == {"model": "qwen3-vl:4b", "tokens_used": 0,
+                        "response_length": 0, "endpoint": "/api/chat"}
 
 
 def test_anthropic_protocol_includes_images(monkeypatch):
