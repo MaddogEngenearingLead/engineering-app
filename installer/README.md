@@ -31,7 +31,10 @@ This creates:
 - `dist/JobManager/JobManager.exe` and its supporting runtime files
 
 The helper downloads the pinned Ollama release, verifies its published SHA-256,
-and extracts it for the folder-based app build.
+and extracts it for the folder-based app build. It packages the Ollama runtime,
+not the model weights; the selected model is downloaded separately when local
+fallback is enabled. Allow several GB of disk space, with larger models requiring
+more.
 
 ## Build the installer
 

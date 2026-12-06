@@ -2,7 +2,7 @@
 
 **Product:** a desktop app that compares a P&ID to a scope of work and produces a
 scope-accurate BOM, with interactive review. Processing is local by default; optional AI review
-sends drawing and scope data to its provider. **Current release: v0.1.22.**
+sends drawing and scope data to its provider. **Current release: v0.1.45.**
 
 The original plan (FastAPI + Postgres/Mongo/Neo4j/Redis web platform) was replaced by this
 desktop-first direction. Databases, queues, OCR services and user accounts were never built and
@@ -54,7 +54,22 @@ Legend: ✅ done · 🟡 partly done · ⬜ not started
 ### Phase 5 – Accuracy on more drawings 🟡 in progress
 - AI review reads the drawing index to classify demo and new-work pages; a configured
   primary provider is used first, with local Ollama as the fallback.
+- AI review now bounds work by page/section chunks, records page and evidence coverage,
+  reconciles duplicate findings, validates page/quantity/source IDs, and keeps citations
+  explicitly unverified. A second AI disagreement check is optional and may add latency
+  or provider cost. AI semantic results are not cached.
+- AI settings can select and install supported local vision models, inspect installed
+  models, analyze workstation hardware, show advisory performance guidance, and test an
+  installed model with an image/JSON check. Install sizes and hardware recommendations
+  are estimates. `d3:9b` remains experimental and is not the fallback default pending
+  representative P&ID/BOM accuracy and runtime benchmarks.
+- Local Ollama failure packages can include the raw model response and request metadata;
+  raw output may contain source-derived text and must be reviewed before sharing.
+- Scan progress reports the current stage, page, or retry without presenting estimated
+  completion percentages.
 - [ ] Run on additional real P&ID/scope pairs and add anonymised fixtures for regression tests.
+- [ ] Benchmark `d3:9b` against `qwen3-vl:4b` on representative P&ID/BOM workloads before
+  changing the fallback default.
 - [ ] Count unlabelled valve/flange/fitting symbols from the symbol legend (today: scope-only rows).
 - [ ] Piping footage: use a scale or let the user mark lengths on the viewer (today: manual entry in a question).
 - [ ] Tune the scope-reference matcher (tag/code/name) on more vocabularies; make the threshold configurable.

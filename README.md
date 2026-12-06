@@ -5,7 +5,8 @@ document, and produces a bill of materials (BOM) containing only what the scope
 calls for. Drawing processing and OCR run locally, and there are no app accounts
 or login. Scans use the configured AI provider first; local Ollama fallback is
 optional and can be enabled or disabled in AI settings. Ollama can start automatically
-and downloads its vision model on first launch. The app also contacts GitHub to
+and prepares the selected vision model when fallback is enabled. AI settings include
+model installation and hardware guidance. The app also contacts GitHub to
 check for updates and can offer a release-version selector or rollback.
 
 ## How it works
@@ -192,6 +193,10 @@ is provided (`docker build -t engineering-app . && docker run --rm -p 8000:8000 
   and reconstructed table rows require manual verification; other scanned drawing
   content, tags, and symbols are not read by OCR. Complex or low-resolution
   tables may not reconstruct; use a text-layer PDF or check the source manually.
+- AI review supports up to 12 drawing pages per scan. Larger sets must be split;
+  the app reports the limit instead of silently omitting pages. Scope and BOM
+  evidence is chunked with coverage tracking, but citations are locators only and
+  do not prove that the cited source supports an AI finding.
 
 ## Roadmap
 
