@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import threading
 import io
 import urllib.error
 
@@ -9,43 +8,17 @@ import pytest
 from app.services import ollama_runtime
 
 
-def test_uses_bundled_ollama_runtime_in_place(tmp_path, monkeypatch):
-    root = tmp_path / "bundle"
-    executable = root / "ollama-runtime" / "ollama.exe"
-    executable.parent.mkdir(parents=True)
-    executable.write_text("runtime")
-    monkeypatch.setattr(ollama_runtime.sys, "frozen", True, raising=False)
-    monkeypatch.setattr(ollama_runtime.sys, "_MEIPASS", str(root), raising=False)
-    monkeypatch.setattr(ollama_runtime.sys, "platform", "win32")
-
-    assert ollama_runtime.ollama_executable() == str(executable)
+def test_external_runtime_never_starts_server(monkeypatch):
+    def check():
+        raise RuntimeError("offline")
+    monkeypatch.setattr(ollama_runtime, "_check_server", check)
+    with pytest.raises(RuntimeError, match="Install Ollama separately"):
+        ollama_runtime.ensure_server()
 
 
-def test_prepares_local_fallback_in_background(monkeypatch):
-    ready = threading.Event()
-    monkeypatch.setattr(ollama_runtime, "ensure_model", ready.set)
-
-    ollama_runtime.prepare_local_fallback()
-
-    assert ready.wait(2)
-
-
-def test_owned_server_is_waited_for_after_termination(monkeypatch):
-    seen = []
-
-    class Process:
-        def poll(self):
-            return None
-
-        def terminate(self):
-            seen.append("terminate")
-
-        def wait(self, timeout=None):
-            seen.append(("wait", timeout))
-
-    monkeypatch.setattr(ollama_runtime, "_PROCESS", Process())
-    ollama_runtime.stop_owned_server()
-    assert seen == ["terminate", ("wait", 10)]
+def test_external_runtime_reuses_running_server(monkeypatch):
+    monkeypatch.setattr(ollama_runtime, "_check_server", lambda: None)
+    ollama_runtime.ensure_server()
 
 
 def test_ollama_chat_sends_images_and_json_mode(monkeypatch):
@@ -95,49 +68,18 @@ def test_server_check_requires_ollama_version(monkeypatch):
     ollama_runtime._check_server()
 
 
-def test_server_starts_with_fixed_loopback_port(monkeypatch, tmp_path):
-    seen = {}
-    checks = iter([False, True])
-
-    def check():
-        if not next(checks):
-            raise RuntimeError("offline")
-
-    class Process:
-        def poll(self):
-            return None
-
-    def start(args, **kwargs):
-        seen.update(args=args, env=kwargs["env"])
-        return Process()
-
-    monkeypatch.setattr(ollama_runtime, "_check_server", check)
-    monkeypatch.setattr(ollama_runtime, "ollama_executable", lambda: str(tmp_path / "ollama"))
-    monkeypatch.setattr(ollama_runtime, "_data_dir", lambda: tmp_path / "data")
-    monkeypatch.setattr(ollama_runtime.subprocess, "Popen", start)
-    monkeypatch.setattr(ollama_runtime, "_PROCESS", None)
-    ollama_runtime.ensure_server()
-    assert seen["args"] == [str(tmp_path / "ollama"), "serve"]
-    assert seen["env"]["OLLAMA_HOST"] == "127.0.0.1:11434"
-    assert seen["env"]["OLLAMA_MODELS"] == str(tmp_path / "data" / "models")
-
-
-def test_model_preparation_checks_download_status(monkeypatch):
+def test_missing_model_does_not_trigger_download(monkeypatch):
     calls = []
     monkeypatch.setattr(ollama_runtime, "ensure_server", lambda: None)
-
     def request(path, payload=None, timeout=10):
-        calls.append((path, payload))
-        return {"models": []} if path == "/api/tags" else {"status": "success"}
-
+        calls.append(path)
+        return {"models": []}
     monkeypatch.setattr(ollama_runtime, "_request", request)
-    ollama_runtime.ensure_model()
-    assert calls == [("/api/tags", None), ("/api/pull", {"name": ollama_runtime.OLLAMA_MODEL, "stream": False})]
-    monkeypatch.setattr(ollama_runtime, "_request",
-                        lambda path, payload=None, **kwargs:
-                        {"models": []} if path == "/api/tags" else {"error": "failed"})
-    with pytest.raises(RuntimeError, match="did not confirm"):
-        ollama_runtime.ensure_model()
+    with pytest.raises(RuntimeError, match="not installed"):
+        ollama_runtime.ensure_model("qwen3-vl:4b")
+    assert calls == ["/api/tags"]
+    monkeypatch.setattr(ollama_runtime, "_request", lambda *args, **kwargs: {"models": [{"name": "qwen3-vl:4b"}]})
+    ollama_runtime.ensure_model("qwen3-vl:4b")
 
 
 def test_installed_models_and_progress_reporting(monkeypatch):

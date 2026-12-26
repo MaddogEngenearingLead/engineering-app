@@ -6,8 +6,6 @@ or macOS (-> dist/JobManager.app) or use the "Build GUI" GitHub Actions workflow
 The BOM scan runs inside the app, so the PDF/BOM libraries are bundled too.
 """
 import os
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -39,29 +37,7 @@ if bundle_dir:
     ):
         raise SystemExit("TESSERACT_BUNDLE_DIR must contain tesseract, tessdata/eng.traineddata and tessdata/pdf.ttf.")
     args += ["--add-data", f"{root}{os.pathsep}tesseract"]
-# Keep the large Ollama runtime in the app folder so it is not extracted to a
-# temporary directory on every Windows app launch.
-ollama_dir = os.environ.get("OLLAMA_BUNDLE_DIR")
-if ollama_dir:
-    runtime = Path(ollama_dir).expanduser().resolve()
-    if not runtime.is_dir():
-        raise SystemExit("OLLAMA_BUNDLE_DIR must point to the verified Ollama runtime directory.")
-    if sys.platform not in ("darwin", "win32"):
-        args += ["--add-data", f"{runtime}{os.pathsep}ollama-runtime"]
 if sys.platform not in ("darwin", "win32"):
     args.append("--onefile")
 
 PyInstaller.__main__.run(args)
-
-if ollama_dir and sys.platform == "win32":
-    destination = Path("dist/JobManager/_internal/ollama-runtime")
-    shutil.copytree(runtime, destination, symlinks=True)
-
-if ollama_dir and sys.platform == "darwin":
-    resources = runtime / "Ollama.app" / "Contents" / "Resources"
-    if not (resources / "ollama").is_file():
-        raise SystemExit("The Ollama runtime is missing its macOS executable.")
-    app = Path("dist/JobManager.app")
-    destination = app / "Contents" / "Frameworks" / "ollama-runtime"
-    shutil.copytree(resources, destination, symlinks=True)
-    subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app)], check=True)

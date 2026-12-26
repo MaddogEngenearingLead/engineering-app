@@ -10,7 +10,7 @@ _INSTALLED = False
 
 
 def _fallback_enabled(ai_review) -> bool:
-    return bool(ai_review.load_settings().get("ollama_fallback_enabled", True))
+    return bool(ai_review.load_settings().get("ollama_fallback_enabled", False))
 
 
 def _report(message: str, completed: int | None = None, total: int | None = None) -> None:
@@ -48,27 +48,6 @@ def install() -> None:
             return super().generate(prompt, images)
 
     ai_review.OllamaProvider = ConfigurableOllamaProvider
-
-    original_configured = ai_review.is_configured
-
-    def is_configured() -> bool:
-        try:
-            ai_review.get_provider()
-            return True
-        except ai_review.AIError:
-            if not _fallback_enabled(ai_review):
-                return False
-            return bool(ollama_runtime.ollama_executable()) or original_configured()
-
-    ai_review.is_configured = is_configured
-
-    original_prepare = ollama_runtime.prepare_local_fallback
-
-    def prepare_local_fallback() -> None:
-        if _fallback_enabled(ai_review):
-            original_prepare()
-
-    ollama_runtime.prepare_local_fallback = prepare_local_fallback
 
     original_build = scope_bom.build_scoped_bom
 
@@ -192,26 +171,21 @@ def _install_gui_hooks(gui) -> None:
         def __init__(self, parent):
             super().__init__(parent)
             self.ollama_fallback_enabled = gui.tk.BooleanVar(
-                value=bool(self.settings.get("ollama_fallback_enabled", True)))
+                value=bool(self.settings.get("ollama_fallback_enabled", False)))
             gui.ttk.Checkbutton(
                 self.body,
-                text="Use local Ollama if the selected AI provider is unavailable or fails",
+                text="Use separately installed, running Ollama if the selected AI provider fails",
                 variable=self.ollama_fallback_enabled,
             ).pack(anchor="w", pady=(10, 0))
             gui.tk.Label(
                 self.body,
-                text="Turn this off to prevent local Ollama from receiving scan data. AI review will fail if the selected provider cannot be used.",
+                text="Opt in only if you have installed and started Ollama separately at 127.0.0.1:11434. The app never launches it or downloads a model automatically.",
                 justify="left", wraplength=600, fg="#555",
             ).pack(anchor="w")
 
         def save(self):
             self.settings["ollama_fallback_enabled"] = bool(self.ollama_fallback_enabled.get())
-            enabled = self.settings["ollama_fallback_enabled"]
             super().save()
-            if enabled:
-                ollama_runtime.prepare_local_fallback()
-            else:
-                ollama_runtime.stop_owned_server()
 
     gui.AISettingsWindow = AISettingsWindowWithFallback
 

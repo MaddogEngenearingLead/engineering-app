@@ -2,10 +2,14 @@ from app.services import ai_review
 from app.gui import feature_controls
 
 
-def test_fallback_setting_defaults_on_for_existing_users(tmp_path, monkeypatch):
+def test_fallback_setting_defaults_off_for_new_and_legacy_users(tmp_path, monkeypatch):
     monkeypatch.setenv("AI_SETTINGS_FILE", str(tmp_path / "settings.json"))
     ai_review.save_settings({"provider": "gemini", "api_key": "key"})
-    assert ai_review.load_settings().get("ollama_fallback_enabled", True) is True
+    assert ai_review.load_settings()["ollama_fallback_enabled"] is False
+    (tmp_path / "settings.json").write_text('{"ollama_fallback_enabled": true}')
+    assert ai_review.load_settings()["ollama_fallback_enabled"] is False
+    ai_review.save_settings({"ollama_fallback_enabled": True})
+    assert ai_review.load_settings()["ollama_fallback_enabled"] is True
 
 
 def test_disabled_fallback_provider_does_not_send_to_ollama(monkeypatch, tmp_path):

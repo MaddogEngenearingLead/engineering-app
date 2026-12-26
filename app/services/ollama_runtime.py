@@ -1,19 +1,12 @@
-"""Start the bundled Ollama runtime and prepare the local vision fallback."""
+"""Connect only to an independently started local Ollama server."""
 from __future__ import annotations
 
-import atexit
 import base64
 import json
 import logging
-import os
-import shutil
-import subprocess
-import sys
 import threading
-import time
 import urllib.error
 import urllib.request
-from pathlib import Path
 
 from app.services.ollama_config import DEFAULT_OLLAMA_MODEL, normalize_ollama_model
 
@@ -22,10 +15,7 @@ logger = logging.getLogger(__name__)
 OLLAMA_MODEL = DEFAULT_OLLAMA_MODEL
 OLLAMA_URL = "http://127.0.0.1:11434"
 OLLAMA_CONTEXT_LENGTH = 16384
-_LOCK = threading.RLock()
 _MODEL_LOCK = threading.Lock()
-_PROCESS: subprocess.Popen | None = None
-_PREPARING = False
 _LAST_RESPONSE = threading.local()
 _PROGRESS_CALLBACK = threading.local()
 
@@ -95,32 +85,6 @@ def _record_response(path: str, model: str, response: dict) -> None:
         ),
         "response_length": 0,
     }
-
-
-def _data_dir() -> Path:
-    if sys.platform.startswith("win"):
-        root = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-    elif sys.platform == "darwin":
-        root = str(Path.home() / "Library" / "Application Support")
-    else:
-        root = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    return Path(root) / "EngineeringApp" / "ollama"
-
-
-def _bundled_executable() -> Path | None:
-    if not getattr(sys, "frozen", False):
-        return None
-    relative = "ollama.exe" if sys.platform.startswith("win") else "ollama"
-    path = Path(getattr(sys, "_MEIPASS", "")) / "ollama-runtime" / relative
-    return path if path.is_file() and (sys.platform.startswith("win") or os.access(path, os.X_OK)) else None
-
-
-def ollama_executable() -> str | None:
-    bundled = _bundled_executable()
-    if bundled:
-        return str(bundled)
-    system = shutil.which("ollama")
-    return system
 
 
 def _request(path: str, payload: dict | None = None, timeout: float = 10) -> dict:
@@ -225,41 +189,15 @@ def chat(model: str, prompt: str, images: list[bytes]) -> str:
         return _generate_once(model, prompt, images, json_mode=False)
 
 
-def ensure_server(timeout: float = 60) -> None:
-    global _PROCESS
-    with _LOCK:
-        try:
-            _check_server()
-            return
-        except RuntimeError:
-            pass
-        executable = ollama_executable()
-        if not executable:
-            raise RuntimeError("The bundled Ollama runtime is unavailable.")
-        env = os.environ.copy()
-        env["OLLAMA_HOST"] = "127.0.0.1:11434"
-        env["OLLAMA_MODELS"] = str(_data_dir() / "models")
-        try:
-            _PROCESS = subprocess.Popen(
-                [executable, "serve"], cwd=str(Path(executable).parent), env=env,
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        except OSError as exc:
-            raise RuntimeError(f"Could not start Ollama: {exc}") from exc
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            try:
-                _check_server()
-                return
-            except RuntimeError:
-                if _PROCESS.poll() is not None:
-                    raise RuntimeError("The Ollama server stopped during startup; "
-                                       "port 11434 may be occupied or unavailable.")
-                time.sleep(0.5)
-        if _PROCESS.poll() is None:
-            _PROCESS.terminate()
-        raise RuntimeError("Timed out waiting for the local Ollama server.")
+def ensure_server() -> None:
+    """Check the external server; never launch or install an executable."""
+    try:
+        _check_server()
+    except RuntimeError as exc:
+        raise RuntimeError(
+            "Ollama is not available at 127.0.0.1:11434. Install Ollama separately "
+            "from https://ollama.com/download and start it yourself before using local AI."
+        ) from exc
 
 
 def _check_server() -> None:
@@ -280,17 +218,10 @@ def installed_models() -> list[str]:
 
 def ensure_model(model: str | None = None) -> None:
     model = normalize_ollama_model(model or selected_model())
-    with _MODEL_LOCK:
-        ensure_server()
-        tags = _request("/api/tags", timeout=30).get("models", [])
-        if not isinstance(tags, list):
-            raise RuntimeError("Ollama returned an invalid model list.")
-        if any(tag.get("name") == model or tag.get("model") == model
-               for tag in tags if isinstance(tag, dict)):
-            return
-        result = _request("/api/pull", {"name": model, "stream": False}, timeout=3600)
-        if result.get("status") != "success":
-            raise RuntimeError("Ollama did not confirm the vision model download succeeded.")
+    if model not in installed_models():
+        raise RuntimeError(
+            f"{model} is not installed. Install it explicitly in AI settings or with Ollama, then retry."
+        )
 
 
 def install_model(model: str, progress_callback=None) -> None:
@@ -362,38 +293,3 @@ def validate_model(model: str) -> str:
     if not isinstance(parsed.get("description"), str) or not parsed["description"].strip():
         raise RuntimeError("Model validation failed: response did not include a description.")
     return parsed["description"].strip()
-
-
-def prepare_local_fallback() -> None:
-    """Run on application startup; keep model download and server startup off the UI thread."""
-    global _PREPARING
-    with _LOCK:
-        if _PREPARING:
-            return
-        _PREPARING = True
-
-    def prepare():
-        try:
-            ensure_model()
-            logger.info("Local Ollama fallback is ready (%s).", selected_model())
-        except Exception:
-            logger.exception("Could not prepare the local Ollama fallback.")
-        finally:
-            global _PREPARING
-            with _LOCK:
-                _PREPARING = False
-
-    threading.Thread(target=prepare, name="ollama-startup", daemon=True).start()
-
-
-def stop_owned_server() -> None:
-    if _PROCESS is not None and _PROCESS.poll() is None:
-        _PROCESS.terminate()
-        try:
-            _PROCESS.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            _PROCESS.kill()
-            _PROCESS.wait()
-
-
-atexit.register(stop_owned_server)

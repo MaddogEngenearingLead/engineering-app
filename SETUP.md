@@ -41,12 +41,12 @@ pip install -r requirements.txt
 | Run the desktop app | `python run_gui.py` |
 | Run the tests | `python -m pytest tests -q` |
 | Headless self-test | `python run_gui.py --selftest` (Linux: `xvfb-run -a python run_gui.py --selftest`) |
-| Build the app for this OS | Prepare the verified Ollama runtime with `python scripts/prepare_ollama_bundle.py --output build/ollama-bundle`, set `OLLAMA_BUNDLE_DIR` to `build/ollama-bundle/ollama-runtime`, then run `python build_exe.py` |
+| Build the app for this OS | `python build_exe.py` (no bundled Ollama) |
 | Run the optional HTTP API | `uvicorn app.main:app --reload` → <http://localhost:8000/docs> |
 
 Each job keeps its files and a `bom_exports/` folder (`review.json`, PDF, CSV, JSON).
-The local Ollama model can be changed in **AI settings**; the selected model is
-prepared when fallback is enabled. The settings window can inspect installed
+Local Ollama fallback is disabled by default. Install and start [Ollama](https://ollama.com/download) separately,
+explicitly install the selected model and enable fallback in **AI settings**. The app neither starts Ollama nor downloads models automatically. The settings window can inspect installed
 models, analyze hardware, install models, and test an installed model before use.
 Model sizes and hardware recommendations are estimates. Local AI failure packages
 may include `raw_response.txt`, which can contain drawing- or scope-derived text;

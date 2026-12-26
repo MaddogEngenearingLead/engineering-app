@@ -2,7 +2,7 @@
 ; Requires dist/JobManager built via: python build_exe.py
 
 #define MyAppName "Engineering App"
-#define MyAppVersion "0.1.40"
+#define MyAppVersion "0.1.46"
 #define MyAppPublisher "MaddogSTD"
 #define MyAppExeName "JobManager.exe"
 
@@ -30,6 +30,10 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription
 
 [Files]
 Source: "..\dist\JobManager\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+; Remove only the prior app-owned bundled runtime on upgrades; never touch external Ollama or model data.
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\_internal\ollama-runtime"
 
 [Icons]
 Name: "{autoprograms}\Engineering App"; Filename: "{app}\{#MyAppExeName}"

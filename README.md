@@ -4,8 +4,8 @@ A desktop app that reads a P&ID drawing (PDF), compares it with a scope-of-work
 document, and produces a bill of materials (BOM) containing only what the scope
 calls for. Drawing processing and OCR run locally, and there are no app accounts
 or login. Scans use the configured AI provider first; local Ollama fallback is
-optional and can be enabled or disabled in AI settings. Ollama can start automatically
-and prepares the selected vision model when fallback is enabled. AI settings include
+optional and disabled by default. Install and start Ollama separately before opting in;
+the app never launches Ollama or downloads a model automatically. AI settings include
 model installation and hardware guidance. The app also contacts GitHub to
 check for updates and can offer a release-version selector or rollback.
 
@@ -92,9 +92,7 @@ jobs are saved in a `Jobs` folder next to it, so they travel with the program. O
 `%LOCALAPPDATA%\EngineeringApp\uploads`. Existing jobs are not moved automatically; copy that
 folder's contents into `Jobs` if you want them on the drive.
 
-Updates: the app checks for a new version at launch and can update itself
-(**Check for updates**). Windows releases are folders distributed as ZIP files so the bundled Ollama runtime is not
-re-extracted on every launch. The app can overlay updates in place while preserving user files.
+Updates: choose a version explicitly in the app (**Choose app version**). Windows releases are folders distributed as ZIP files. The app can overlay updates in place while preserving user files.
 The updater replaces the app's managed runtime and removes the previous runtime
 and its own temporary download after a successful update; it does not delete jobs,
 user-created files, or separately downloaded copies of the app. If installation
@@ -102,7 +100,7 @@ fails, recovery files may be retained and their location is shown.
 The update window can also show available releases and, where supported, let you
 select a specific version or reinstall a previous release for rollback. Treat
 rollback as an operational recovery option; keep a copy of the `Jobs` folder.
-Windows updates download a roughly 1.7 GB archive and then extract it; allow several
+Windows updates download and extract an archive; allow several
 GB of free space and keep the app open during both stages. If an update stalls, close
 the app, extract the latest Windows ZIP to a writable folder and run its `JobManager.exe`.
 If you use a portable `Jobs` folder beside the app, copy it into the new app folder first;
@@ -132,9 +130,7 @@ python -m pytest tests -q        # run the tests
 python run_gui.py --selftest     # headless scan + review-save check (used by CI)
 ```
 
-Build the app on the target OS after preparing Ollama with
-`python scripts/prepare_ollama_bundle.py --output build/ollama-bundle` and setting
-`OLLAMA_BUNDLE_DIR` to `build/ollama-bundle/ollama-runtime`; then run
+Build the app on the target OS; Ollama is not included. To build, run
 `pip install pyinstaller && python build_exe.py`
 (`dist/JobManager/JobManager.exe` on Windows, `dist/JobManager.app` on macOS).
 
@@ -251,11 +247,11 @@ and approve all generated scope language before use; matching evidence reference
 do not establish authorization or prove a complete takeoff. AI's missing/unneeded
 item suggestions change nothing until you approve them.
 
-Ollama is bundled with the Windows and macOS apps and starts in the background when the app launches if fallback is enabled. The **Local Ollama vision model** setting defaults to `qwen3-vl:4b` for existing settings and downloads the selected model on first use; model sizes vary by version. AI settings can list installed models, analyze CPU/RAM/GPU capability, show advisory model recommendations, install supported models with download progress, and test an installed model using a generated diagram image. Hardware requirements and quality ratings are estimates, not performance guarantees. [`d3:9b`](https://ollama.com/library/d3) is listed as experimental (about 10 GB, version-dependent): it accepts image input but is a visual decision model, not yet verified for Engineering App's open-ended P&ID/BOM review, so it is not the default.
-The fallback connects to Ollama on `127.0.0.1:11434`, reusing an existing server
-or starting the bundled one. The first model download requires DNS and HTTPS
-access to Ollama's registry; if it fails, restore access and retry the scan. A
-running server without the downloaded model is not yet a ready fallback.
+Ollama is not included in the Windows or macOS packages. Install it separately from [Ollama](https://ollama.com/download), start it yourself, and opt in to external Ollama fallback in AI settings. Existing settings require a fresh opt-in. The **Local Ollama vision model** setting defaults to `qwen3-vl:4b`; the selected model must already be installed or explicitly downloaded with **Install selected**. Model sizes vary by version. AI settings can list installed models, analyze CPU/RAM/GPU capability, show advisory model recommendations, install supported models with download progress, and test an installed model using a generated diagram image. Hardware requirements and quality ratings are estimates, not performance guarantees. [`d3:9b`](https://ollama.com/library/d3) is listed as experimental (about 10 GB, version-dependent): it accepts image input but is a visual decision model, not yet verified for Engineering App's open-ended P&ID/BOM review, so it is not the default.
+The fallback connects only to an already-running Ollama server on `127.0.0.1:11434`.
+If the server or selected model is missing, the review reports an actionable error;
+no process is started and no download is triggered. An explicit model installation
+requires access to Ollama's registry.
 If Ollama returns an empty or thinking-only chat answer, the app retries without
 JSON mode, then tries the generate endpoint with and without JSON mode. These
 attempts can take additional time and may still fail; HTTP and connection errors

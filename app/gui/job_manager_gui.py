@@ -122,10 +122,6 @@ class JobManagerApp(TkinterDnD.Tk):
 
         self.show_dashboard()
         threading.Thread(target=self._check_updates, daemon=True).start()
-        from app.services.ollama_runtime import prepare_local_fallback
-
-        prepare_local_fallback()
-        
         self.after(500, self._show_welcome_if_needed)
 
     def clear_screen(self):
@@ -563,8 +559,8 @@ class AISettingsWindow(tk.Toplevel):
         self.body = self.scroller.body
         tk.Label(self.body, text=(
             "AI is required for every scan. The selected provider is tried first; "
-            "bundled local Ollama is used only if it is unavailable or fails. "
-            "Ollama starts automatically and downloads its model on first launch."),
+            "an external Ollama server can be used only if enabled and running. "
+            "Install and start Ollama separately; the app does not start it or download models automatically."),
             justify="left", wraplength=600).pack(anchor="w")
         self._build_local_model_controls()
         tk.Label(self.body, text="Provider:").pack(anchor="w", pady=(12, 0))
@@ -575,7 +571,7 @@ class AISettingsWindow(tk.Toplevel):
         self.provider.set(current)
         self.provider.pack(anchor="w")
         self.active_provider = self.labels[current]
-        tk.Label(self.body, text="API key (optional; local Ollama is the fallback):"
+        tk.Label(self.body, text="API key (optional only if external Ollama fallback is enabled):"
                  ).pack(anchor="w", pady=(12, 0))
         self.key = tk.Entry(self.body, width=48, show="*")
         self.key.insert(0, self.settings.get("api_key", ""))
@@ -600,7 +596,7 @@ class AISettingsWindow(tk.Toplevel):
         self._set_endpoint_state()
         self.provider.bind("<<ComboboxSelected>>", self._change_provider)
         tk.Label(self.body, justify="left", fg="#555", text=(
-            "A configured provider is tried before local Ollama. Leave the key blank to use Ollama locally.\n"
+            "A configured provider is tried before local Ollama. Enable external Ollama and install the model before leaving the key blank.\n"
             "ChatGPT uses an OpenAI API key; ChatGPT subscriptions do not include API access.\n"
             "Grok, Groq, Mistral, OpenRouter and Together require a model ID.\n"
             "When the selected provider is used, drawing pages, scope and BOM data are sent to it.\n"
@@ -647,10 +643,7 @@ class AISettingsWindow(tk.Toplevel):
         ttk.Button(buttons, text="Install selected", command=self._install_local_model).pack(side="left", padx=4)
         ttk.Button(buttons, text="Test selected", command=self._test_local_model).pack(side="left", padx=4)
         self._analyze_local_hardware()
-        if self.settings.get("ollama_fallback_enabled", True):
-            self._refresh_local_models()
-        else:
-            self.model_status.configure(text="Local fallback is disabled; refresh is available on request.")
+        self.model_status.configure(text="Install and start Ollama separately; click Refresh models to check.")
 
     def _local_action(self, title, action, finished):
         self.model_action_status.configure(text=title)

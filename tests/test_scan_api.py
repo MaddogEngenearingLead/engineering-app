@@ -40,6 +40,7 @@ def test_scan_completed(freetext_pdf):
 
 def test_scan_uses_ollama_when_primary_ai_is_unconfigured(freetext_pdf, monkeypatch):
     from app.services import ai_review
+    monkeypatch.setattr(ai_review, "load_settings", lambda: {"ollama_fallback_enabled": True})
 
     class LocalFallback:
         name, model = "ollama", "qwen3-vl:4b"
