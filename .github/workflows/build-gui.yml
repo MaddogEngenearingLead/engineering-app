@@ -115,13 +115,9 @@ jobs:
           OCR_PREFIX: ${{ steps.ocr-env.outputs.environment-path }}
           OCR_CACHE: ${{ runner.temp }}/micromamba/pkgs
         run: python scripts/prepare_tesseract_bundle.py --prefix "$OCR_PREFIX" --cache "$OCR_CACHE" --output "$RUNNER_TEMP/tesseract-bundle"
-      - name: Prepare Ollama runtime bundle
-        shell: bash
-        run: python scripts/prepare_ollama_bundle.py --output "$RUNNER_TEMP/ollama-bundle"
       - run: python build_exe.py
         env:
           TESSERACT_BUNDLE_DIR: ${{ runner.temp }}/tesseract-bundle
-          OLLAMA_BUNDLE_DIR: ${{ runner.temp }}/ollama-bundle/ollama-runtime
       - name: Remove build-time OCR environment from its original location
         shell: python
         env:
@@ -135,7 +131,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $p = Start-Process dist/JobManager/JobManager.exe -ArgumentList "--selftest-require-bundled-ocr", "--selftest-require-bundled-ollama" -Wait -PassThru
+          $p = Start-Process dist/JobManager/JobManager.exe -ArgumentList "--selftest-require-bundled-ocr", "--selftest-no-bundled-ollama" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Selftest failed with exit code $($p.ExitCode)" }
       - name: Zip Windows app folder
         if: runner.os == 'Windows'
@@ -154,7 +150,7 @@ jobs:
           PY
       - name: Selftest packaged app (macOS)
         if: runner.os == 'macOS'
-        run: dist/JobManager.app/Contents/MacOS/JobManager --selftest-require-bundled-ocr --selftest-require-bundled-ollama
+        run: dist/JobManager.app/Contents/MacOS/JobManager --selftest-require-bundled-ocr --selftest-no-bundled-ollama
       - name: Zip macOS app
         if: runner.os == 'macOS'
         run: cd dist && zip -ry JobManager-macos.zip JobManager.app

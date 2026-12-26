@@ -170,6 +170,7 @@ def test_ai_review_questions_show_source_locators_and_caveat():
 
 
 def test_ai_uses_local_ollama_only_after_primary_provider_fails(monkeypatch):
+    monkeypatch.setattr(ai_review, "load_settings", lambda: {"ollama_fallback_enabled": True})
     class Primary:
         name, model = "primary", "cloud-model"
 
@@ -191,6 +192,7 @@ def test_ai_uses_local_ollama_only_after_primary_provider_fails(monkeypatch):
 
 
 def test_local_fallback_reviews_all_12_pages_with_original_page_numbers(monkeypatch):
+    monkeypatch.setattr(ai_review, "load_settings", lambda: {"ollama_fallback_enabled": True})
     seen = []
 
     class Primary:
@@ -229,6 +231,7 @@ def test_local_fallback_reviews_all_12_pages_with_original_page_numbers(monkeypa
 
 
 def test_local_fallback_fails_if_any_page_fails(monkeypatch):
+    monkeypatch.setattr(ai_review, "load_settings", lambda: {"ollama_fallback_enabled": True})
     class Primary:
         name, model = "primary", "cloud"
 
@@ -251,6 +254,7 @@ def test_local_fallback_fails_if_any_page_fails(monkeypatch):
 
 
 def test_local_fallback_rejects_malformed_page_and_outside_page_references(monkeypatch):
+    monkeypatch.setattr(ai_review, "load_settings", lambda: {"ollama_fallback_enabled": True})
     class Local:
         name, model = "ollama", "qwen3-vl:4b"
 
@@ -291,6 +295,7 @@ def test_primary_review_is_not_split(monkeypatch):
 
 
 def test_ai_uses_ollama_when_no_primary_provider_is_configured(monkeypatch):
+    monkeypatch.setattr(ai_review, "load_settings", lambda: {"ollama_fallback_enabled": True})
     class Local:
         name, model = "ollama", "qwen3-vl:4b"
 
@@ -309,6 +314,7 @@ def test_ai_uses_ollama_when_no_primary_provider_is_configured(monkeypatch):
 
 
 def test_ai_reports_both_primary_and_local_fallback_failures(monkeypatch):
+    monkeypatch.setattr(ai_review, "load_settings", lambda: {"ollama_fallback_enabled": True})
     class Primary:
         name, model = "primary", "cloud-model"
 
@@ -329,6 +335,7 @@ def test_ai_reports_both_primary_and_local_fallback_failures(monkeypatch):
 
 
 def test_ai_failure_report_retains_http_codes_and_request_sizes(monkeypatch, tmp_path):
+    monkeypatch.setattr(ai_review, "load_settings", lambda: {"ollama_fallback_enabled": True})
     import json
     from app.services import diagnostics, ollama_runtime
 
@@ -443,3 +450,16 @@ def test_help_window_has_navigable_examples():
         assert window.tabs.tab(window.tabs.select(), "text") == "AI setup"
     finally:
         root.destroy()
+
+
+def test_disabled_external_fallback_does_not_contact_local_server(monkeypatch):
+    monkeypatch.setattr(ai_review, "load_settings", lambda: {"ollama_fallback_enabled": False})
+    def no_provider():
+        raise ai_review.AIError("No provider configured")
+    monkeypatch.setattr(ai_review, "get_provider", no_provider)
+    monkeypatch.setattr(ai_review, "OllamaProvider", lambda: pytest.fail("local fallback attempted"))
+    with pytest.raises(ai_review.AIError, match="fallback is disabled"):
+        ai_review._generate_reply("test", [b"image"])
+    with pytest.raises(ai_review.AIError, match="fallback is disabled"):
+        ai_review.require_provider()
+    assert not ai_review.is_configured()

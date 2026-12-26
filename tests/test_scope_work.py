@@ -56,6 +56,7 @@ def test_job_requires_scope_review_and_rescan(freetext_pdf, tmp_path):
 
 def test_scan_uses_ollama_when_primary_ai_is_unconfigured(freetext_pdf, tmp_path, monkeypatch):
     from app.services import ai_review
+    monkeypatch.setattr(ai_review, "load_settings", lambda: {"ollama_fallback_enabled": True})
 
     jm = JobManager(str(tmp_path / "jobs"))
     jm.add_job_files("101", str(freetext_pdf))

@@ -44,7 +44,7 @@ from app.services.ollama_config import DEFAULT_OLLAMA_MODEL, normalize_ollama_mo
 
 DEFAULTS = {"enabled": True, "provider": "gemini", "api_key": "", "api_keys": {},
             "models": {}, "base_urls": {}, "ollama_model": DEFAULT_OLLAMA_MODEL,
-            "ollama_fallback_enabled": True, "ai_review_verification_enabled": False,
+            "ollama_fallback_enabled": False, "external_ollama_opt_in": False, "ai_review_verification_enabled": False,
             "welcome_shown": False}
 
 
@@ -62,6 +62,9 @@ def load_settings() -> dict:
         data.update(json.loads(settings_path().read_text(encoding="utf-8")))
     except (OSError, ValueError):
         pass
+    # Older releases enabled bundled Ollama by default; external fallback requires a fresh opt-in.
+    if data.get("external_ollama_opt_in") is not True:
+        data["ollama_fallback_enabled"] = False
     provider = data.get("provider")
     data["ollama_model"] = normalize_ollama_model(data.get("ollama_model"))
     keys = dict(data.get("api_keys") or {})
@@ -77,7 +80,7 @@ def load_settings() -> dict:
 def save_settings(settings: dict) -> None:
     path = settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({**DEFAULTS, **settings}, indent=2), encoding="utf-8")
+    path.write_text(json.dumps({**DEFAULTS, **settings, "external_ollama_opt_in": True}, indent=2), encoding="utf-8")
     try:
         path.chmod(0o600)
     except OSError:
@@ -113,6 +116,8 @@ class OllamaProvider(Provider):
     def generate(self, prompt: str, images: list[bytes]) -> str:
         from app.services import ollama_runtime
 
+        if not fallback_enabled():
+            raise AIError("Local Ollama fallback is disabled in AI settings.")
         try:
             return ollama_runtime.chat(self.model, prompt, images)
         except RuntimeError as exc:
@@ -329,18 +334,22 @@ def _parse_provider_reply(text: str, provider: Provider) -> dict:
         raise
 
 
+def fallback_enabled() -> bool:
+    return load_settings().get("ollama_fallback_enabled", False) is True
+
+
 def require_provider() -> Provider:
     """Return a configured primary provider or the local Ollama fallback."""
     try:
         return get_provider()
-    except AIError:
+    except AIError as exc:
+        if not fallback_enabled():
+            raise AIError(f"{exc} Local Ollama fallback is disabled; enable it in AI settings if installed.") from exc
         return OllamaProvider()
 
 
 def is_configured() -> bool:
-    from app.services.ollama_runtime import ollama_executable
-
-    return bool(ollama_executable() or _has_primary_provider())
+    return _has_primary_provider() or fallback_enabled()
 
 
 def _has_primary_provider() -> bool:
@@ -369,6 +378,9 @@ def _generate_reply(prompt: str, images: list[bytes],
         except AIError as exc:
             primary_error = exc
 
+    if not fallback_enabled():
+        raise AIError(f"Primary AI unavailable ({primary_error}); local Ollama fallback is disabled.",
+                      failures=list(primary_error.failures) if primary_error else [])
     fallback = OllamaProvider()
     try:
         reply = (fallback_review(fallback) if fallback_review else

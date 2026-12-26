@@ -1,9 +1,8 @@
 """Entry point for the desktop GUI and packaged-app self-tests."""
-import os
 import sys
 
 
-def selftest(require_bundled_ocr: bool = False, require_bundled_ollama: bool = False) -> int:
+def selftest(require_bundled_ocr: bool = False, no_bundled_ollama: bool = False) -> int:
     """Run the packaged-app smoke test used by CI."""
     import tempfile
     from pathlib import Path
@@ -23,13 +22,14 @@ def selftest(require_bundled_ocr: bool = False, require_bundled_ollama: bool = F
     ollama_runtime = Path(getattr(sys, "_MEIPASS", "")) / "ollama-runtime"
     if require_bundled_ocr:
         assert getattr(sys, "frozen", False) and bundle.is_dir(), "bundled OCR missing"
-    if require_bundled_ollama:
-        executable = "ollama.exe" if sys.platform.startswith("win") else "ollama"
-        bundled_executable = ollama_runtime / executable
-        assert getattr(sys, "frozen", False) and bundled_executable.is_file(), "bundled Ollama runtime missing"
-        assert sys.platform.startswith("win") or os.access(bundled_executable, os.X_OK), "Ollama executable not executable"
-        import subprocess
-        subprocess.run([str(bundled_executable), "--version"], check=True, timeout=30)
+    if no_bundled_ollama:
+        assert getattr(sys, "frozen", False), "expected packaged app"
+        assert not ollama_runtime.exists(), "unexpected bundled Ollama runtime"
+        app_root = Path(sys.executable).resolve().parent
+        if sys.platform == "darwin":
+            app_root = app_root.parent
+        for path in app_root.rglob("*"):
+            assert path.name.lower() not in {"ollama-runtime", "ollama.exe", "ollama", "ollama.app"}, f"unexpected bundled Ollama: {path}"
     if getattr(sys, "frozen", False) and bundle.is_dir():
         from PIL import Image, ImageDraw, ImageFont
         from app.services.drawing_ocr import _searchable_page, _tesseract
@@ -76,8 +76,8 @@ def selftest(require_bundled_ocr: bool = False, require_bundled_ollama: bool = F
 
 if __name__ == "__main__":
     if ("--selftest" in sys.argv or "--selftest-require-bundled-ocr" in sys.argv
-            or "--selftest-require-bundled-ollama" in sys.argv):
+            or "--selftest-no-bundled-ollama" in sys.argv):
         sys.exit(selftest(require_bundled_ocr="--selftest-require-bundled-ocr" in sys.argv,
-                          require_bundled_ollama="--selftest-require-bundled-ollama" in sys.argv))
+                          no_bundled_ollama="--selftest-no-bundled-ollama" in sys.argv))
     from app.gui.feature_controls import main
     main()
