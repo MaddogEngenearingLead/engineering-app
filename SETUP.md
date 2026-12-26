@@ -55,7 +55,7 @@ review those files before sharing.
 ## Releasing
 1. Add release-specific notes under `.github/release-notes/vX.Y.Z.md` and update user/developer documentation.
 2. Open a PR from a feature branch and merge it into `master`.
-3. Tag the merge with the next unused version: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+3. Tag the merge with the next unused version: `git tag vX.Y.Z && git push origin vX.Y.Z`. Alternatively, manually run Build GUI on `master` with the optional `release_tag` input set to an unused vX.Y.Z tag. Leave it blank for an artifact-only build.
 4. GitHub Actions (`Build GUI`) creates a draft release, stamps the tag version, builds and self-tests both apps,
    uploads `JobManager-windows.zip` and `JobManager-macos.zip`, then publishes the release. Installed apps offer the update.
 
