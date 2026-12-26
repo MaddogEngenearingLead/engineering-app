@@ -2,6 +2,11 @@ name: Build GUI
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional new release tag (vX.Y.Z) from master; blank builds artifacts only'
+        required: false
+        type: string
   push:
     tags: ["v*"]
 
@@ -10,21 +15,49 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      release_tag: ${{ steps.prepare.outputs.release_tag }}
     steps:
       - uses: actions/checkout@v4
-        if: github.ref_type == 'tag'
-      - name: Create draft release
-        if: github.ref_type == 'tag'
+      - name: Validate release target and create draft
+        id: prepare
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          MANUAL_TAG: ${{ inputs.release_tag || '' }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          notes=".github/release-notes/$RELEASE_TAG.md"
-          if [ -f "$notes" ]; then
-            gh release create "$RELEASE_TAG" --repo "${{ github.repository }}" --title "$RELEASE_TAG" --notes-file "$notes" --draft
+          set -euo pipefail
+          if [ "$REF_TYPE" = tag ]; then
+            release_tag="$REF_NAME"
+          elif [ -n "$MANUAL_TAG" ]; then
+            [ "$REF_NAME" = master ] || { echo "Manual releases must use master"; exit 1; }
+            release_tag="$MANUAL_TAG"
           else
-            gh release create "$RELEASE_TAG" --repo "${{ github.repository }}" --title "$RELEASE_TAG" --generate-notes --draft
+            echo "release_tag=" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          [[ "$release_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid version tag"; exit 1; }
+          if [ "$REF_TYPE" != tag ]; then
+            if git ls-remote --exit-code --tags origin "refs/tags/$release_tag"; then
+              echo "Release tag already exists; refusing to overwrite"
+              exit 1
+            else
+              [ "$?" -eq 2 ] || exit 1
+            fi
+          fi
+          if gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite"
+            exit 1
+          fi
+          notes=".github/release-notes/$release_tag.md"
+          if [ -f "$notes" ]; then
+            gh release create "$release_tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$release_tag" --notes-file "$notes" --draft
+          else
+            gh release create "$release_tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$release_tag" --generate-notes --draft
+          fi
+          echo "release_tag=$release_tag" >> "$GITHUB_OUTPUT"
 
   build:
     needs: prepare-release
@@ -44,8 +77,7 @@ jobs:
         shell: python
         env:
           UPDATE_TOKEN: ${{ secrets.UPDATE_TOKEN }}
-          REF_NAME: ${{ github.ref_name }}
-          REF_TYPE: ${{ github.ref_type }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.release_tag }}
         run: |
           import os
           import pathlib
@@ -54,8 +86,8 @@ jobs:
           version_file = pathlib.Path("app/version.py")
           version_text = version_file.read_text(encoding="utf-8")
 
-          if os.environ["REF_TYPE"] == "tag":
-              version = os.environ["REF_NAME"].removeprefix("v")
+          if os.environ["RELEASE_TAG"]:
+              version = os.environ["RELEASE_TAG"].removeprefix("v")
               if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", version):
                   raise SystemExit(f"Invalid release version: {version}")
 
@@ -133,6 +165,31 @@ jobs:
         run: |
           $p = Start-Process dist/JobManager/JobManager.exe -ArgumentList "--selftest-require-bundled-ocr", "--selftest-no-bundled-ollama" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Selftest failed with exit code $($p.ExitCode)" }
+      - name: Scan packaged app with Microsoft Defender when available
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $appDir = (Resolve-Path dist/JobManager).Path
+          if (-not (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue)) {
+            Write-Warning "Microsoft Defender is unavailable on this runner; manual Defender verification still required."
+            exit 0
+          }
+          try {
+            $status = Get-MpComputerStatus -ErrorAction Stop
+          } catch {
+            Write-Warning "Unable to query Defender on this runner; manual verification still required."
+            exit 0
+          }
+          if (-not $status.AntivirusEnabled) {
+            Write-Warning "Microsoft Defender is disabled on this runner; manual verification still required."
+            exit 0
+          }
+          Start-MpScan -ScanType CustomScan -ScanPath $appDir -ErrorAction Stop
+          $detections = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object {
+            ($_.Resources -join ' ') -like "*$appDir*"
+          })
+          if ($detections.Count -gt 0) { throw "Defender reported a detection in the packaged app." }
+          Write-Host "Microsoft Defender custom scan reported no package detections."
       - name: Zip Windows app folder
         if: runner.os == 'Windows'
         shell: bash
@@ -155,17 +212,17 @@ jobs:
         if: runner.os == 'macOS'
         run: cd dist && zip -ry JobManager-macos.zip JobManager.app
       - name: Upload Windows release asset
-        if: github.ref_type == 'tag' && runner.os == 'Windows'
+        if: needs.prepare-release.outputs.release_tag != '' && runner.os == 'Windows'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.ref_name }}" dist/JobManager-windows.zip --repo "${{ github.repository }}" --clobber
+        run: gh release upload "${{ needs.prepare-release.outputs.release_tag }}" dist/JobManager-windows.zip --repo "${{ github.repository }}" --clobber
       - name: Upload macOS release asset
-        if: github.ref_type == 'tag' && runner.os == 'macOS'
+        if: needs.prepare-release.outputs.release_tag != '' && runner.os == 'macOS'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.ref_name }}" dist/JobManager-macos.zip --repo "${{ github.repository }}" --clobber
+        run: gh release upload "${{ needs.prepare-release.outputs.release_tag }}" dist/JobManager-macos.zip --repo "${{ github.repository }}" --clobber
       - uses: actions/upload-artifact@v4
-        if: github.ref_type != 'tag'
+        if: needs.prepare-release.outputs.release_tag == ''
         with:
           name: JobManager-${{ runner.os }}
           path: |
@@ -173,8 +230,8 @@ jobs:
             dist/JobManager-macos.zip
 
   release:
-    if: github.ref_type == 'tag'
-    needs: build
+    if: needs.prepare-release.outputs.release_tag != ''
+    needs: [prepare-release, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -182,4 +239,4 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release edit "${{ github.ref_name }}" --repo "${{ github.repository }}" --draft=false --latest
+        run: gh release edit "${{ needs.prepare-release.outputs.release_tag }}" --repo "${{ github.repository }}" --draft=false --latest
